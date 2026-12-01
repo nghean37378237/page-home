@@ -1,9 +1,11 @@
 export type EnhancePresetId =
-  | 'natural_sharp'
+  | 'ai_restore_pro'
+  | 'ai_restore_fast'
   | 'studio_beauty'
-  | 'ultra_crisp'
   | 'rescue_blur'
   | 'custom';
+
+export type EnhanceEngineType = 'ai' | 'local';
 
 export interface EnhanceParams {
   sharpen: number; // 0..100
@@ -16,74 +18,86 @@ export interface EnhanceParams {
 
 export interface EnhancePresetConfig {
   id: Exclude<EnhancePresetId, 'custom'>;
+  engine: EnhanceEngineType;
   label: string;
   shortLabel: string;
+  badge?: string;
   description: string;
   params: EnhanceParams;
 }
 
 export const ENHANCE_PRESETS: EnhancePresetConfig[] = [
   {
-    id: 'natural_sharp',
-    label: 'Nét Tự Nhiên',
-    shortLabel: 'Nét tự nhiên',
+    id: 'ai_restore_pro',
+    engine: 'ai',
+    label: 'AI Phục Chế 2K (Đẹp & Nét nhất)',
+    shortLabel: 'AI Phục Chế 2K',
+    badge: 'Khuyên dùng',
     description:
-      'Tăng độ sắc nét chi tiết (mắt, tóc, viền) bằng giải mờ & Catmull-Rom HD mà giữ nguyên màu gốc.',
+      'Phục chế ảnh gốc bằng AI 2K: tái tạo rõ từng sợi tóc, ánh mắt, làn da tự nhiên, xóa mờ/nhiễu và giữ nguyên 100% khuôn mặt gốc.',
     params: {
-      sharpen: 66,
-      clarity: 26,
-      vibrance: 14,
-      autoTone: 26,
-      smoothSkin: 14,
-      upscaleMinLongSide: 1600,
+      sharpen: 90,
+      clarity: 45,
+      vibrance: 24,
+      autoTone: 50,
+      smoothSkin: 22,
+      upscaleMinLongSide: 2048,
     },
   },
   {
-    id: 'studio_beauty',
-    label: 'Siêu Nét & Đẹp Studio',
-    shortLabel: 'Siêu nét Studio',
+    id: 'ai_restore_fast',
+    engine: 'ai',
+    label: 'AI Phục Chế Nhanh HD',
+    shortLabel: 'AI Nhanh',
+    badge: 'Nhanh',
     description:
-      'Cân bằng hoàn hảo: Phóng nét Catmull-Rom HD, làm trong ảnh, cân sáng & mịn da nhẹ chuẩn tạp chí.',
+      'Phục chế & khử mờ ảnh gốc tốc độ cao bằng AI: làm nét mặt, mắt, tóc và làm trong màu ảnh chỉ trong vài giây.',
     params: {
-      sharpen: 86,
-      clarity: 42,
-      vibrance: 26,
-      autoTone: 48,
+      sharpen: 82,
+      clarity: 38,
+      vibrance: 20,
+      autoTone: 44,
       smoothSkin: 20,
       upscaleMinLongSide: 1800,
     },
   },
   {
-    id: 'ultra_crisp',
-    label: 'Nét Căng 4K (Khuyên dùng)',
-    shortLabel: 'Nét Căng ⚡',
+    id: 'studio_beauty',
+    engine: 'local',
+    label: 'Nét Studio (Tại máy - Tức thì)',
+    shortLabel: 'Studio nhanh',
     description:
-      'Khuyên dùng để ảnh nét căng tối đa: Khử mờ đa tầng (Deconvolution), xóa sương mù, sắc nét mắt/tóc/chữ chuẩn 2K.',
+      'Xử lý tức thì ngay trên máy không tốn API: tăng nét sạch, cân sáng, trong ảnh và mịn da nhẹ tự nhiên.',
     params: {
-      sharpen: 100,
-      clarity: 60,
-      vibrance: 24,
-      autoTone: 55,
-      smoothSkin: 16,
-      upscaleMinLongSide: 2048,
+      sharpen: 76,
+      clarity: 34,
+      vibrance: 22,
+      autoTone: 45,
+      smoothSkin: 24,
+      upscaleMinLongSide: 1600,
     },
   },
   {
     id: 'rescue_blur',
-    label: 'Cứu Ảnh Mờ / Tối',
-    shortLabel: 'Cứu ảnh mờ',
+    engine: 'local',
+    label: 'Cứu Ảnh Mờ / Tối (Tại máy)',
+    shortLabel: 'Cứu mờ nhanh',
     description:
-      'Phục hồi ảnh mờ, tối hoặc bị nén khi tải từ web/MXH: tái tạo viền nét sâu, kéo sáng vùng tối và giảm nhiễu.',
+      'Xử lý tức thì tại máy cho ảnh thiếu sáng hoặc mờ nhẹ: đẩy sáng vùng tối, khử nhiễu hạt và tăng độ nổi khối.',
     params: {
-      sharpen: 100,
-      clarity: 55,
-      vibrance: 28,
-      autoTone: 76,
-      smoothSkin: 30,
-      upscaleMinLongSide: 2200,
+      sharpen: 94,
+      clarity: 48,
+      vibrance: 26,
+      autoTone: 68,
+      smoothSkin: 32,
+      upscaleMinLongSide: 1800,
     },
   },
 ];
+
+export function isAiEnhancePreset(presetId: EnhancePresetId): presetId is 'ai_restore_pro' | 'ai_restore_fast' {
+  return presetId === 'ai_restore_pro' || presetId === 'ai_restore_fast';
+}
 
 export function getPresetParams(
   presetId: EnhancePresetId,
@@ -93,7 +107,7 @@ export function getPresetParams(
     return clampEnhanceParams(customParams);
   }
   const found = ENHANCE_PRESETS.find((p) => p.id === presetId);
-  return { ...(found ? found.params : ENHANCE_PRESETS[2].params) };
+  return { ...(found ? found.params : ENHANCE_PRESETS[0].params) };
 }
 
 export function clampEnhanceParams(params: EnhanceParams): EnhanceParams {
@@ -119,9 +133,8 @@ export function computeTargetDimensions(
   const longSide = Math.max(w, h);
 
   if (upscaleMinLongSide <= 0 || longSide >= upscaleMinLongSide) {
-    // Cap huge 6K+ uploads to 2400px long side for crispness + speed
-    if (longSide > 2400) {
-      const scaleDown = 2400 / longSide;
+    if (longSide > 2200) {
+      const scaleDown = 2200 / longSide;
       return {
         width: Math.max(1, Math.round(w * scaleDown)),
         height: Math.max(1, Math.round(h * scaleDown)),
@@ -131,14 +144,13 @@ export function computeTargetDimensions(
     return { width: w, height: h, upscaled: false };
   }
 
-  // Cap upscale factor at 2.5x to avoid magnifying extreme low-res artifacts
-  const desiredScale = Math.min(2.5, upscaleMinLongSide / longSide);
+  const desiredScale = Math.min(2.25, upscaleMinLongSide / longSide);
   if (desiredScale <= 1.03) {
     return { width: w, height: h, upscaled: false };
   }
   return {
-    width: Math.min(2400, Math.round(w * desiredScale)),
-    height: Math.min(2400, Math.round(h * desiredScale)),
+    width: Math.min(2200, Math.round(w * desiredScale)),
+    height: Math.min(2200, Math.round(h * desiredScale)),
     upscaled: true,
   };
 }
@@ -228,8 +240,7 @@ function blur5x5Float(
 }
 
 /**
- * Fast wide-radius blur (~16px effective radius) using 4x downsample -> 2x 5-tap blur -> bilinear upsample.
- * Powers DSLR-grade 3D Clarity & Anti-Haze ("Trong veo") in < 5ms.
+ * Fast wide-radius blur (~16px effective radius) using 4x downsample -> 5-tap blur -> bilinear upsample.
  */
 function blurWideFloat(
   src: Float32Array,
@@ -296,7 +307,7 @@ function blurWideFloat(
 
 /**
  * Edge-Preserving 3x3 Bilateral Filter on Luminance:
- * Smooths JPEG artifacts & flat skin grain while keeping eyelashes, hair, and eyes 100% sharp.
+ * Smooths flat skin grain & JPEG noise while keeping eyelashes, hair, and eyes crisp.
  */
 function bilateralFilterLuma(
   src: Float32Array,
@@ -307,7 +318,7 @@ function bilateralFilterLuma(
   if (strength01 <= 0.01 || width < 3 || height < 3) {
     return new Float32Array(src);
   }
-  const sigmaR = 7 + strength01 * 15;
+  const sigmaR = 8 + strength01 * 14;
   const inv2SigmaR2 = 1 / (2 * sigmaR * sigmaR);
   const rangeLut = new Float32Array(256);
   for (let d = 0; d < 256; d++) {
@@ -315,7 +326,7 @@ function bilateralFilterLuma(
   }
 
   const out = new Float32Array(src.length);
-  const blend = Math.min(0.85, strength01 * 0.85);
+  const blend = Math.min(0.75, strength01 * 0.75);
 
   for (let y = 0; y < height; y++) {
     const ym1 = (y > 0 ? y - 1 : 0) * width;
@@ -330,7 +341,6 @@ function bilateralFilterLuma(
       let sum = center * 4;
       let wSum = 4;
 
-      // 8 neighbors with spatial weights [1,2,1; 2,4,2; 1,2,1]
       const addSample = (val: number, spatialW: number) => {
         const diffIdx = Math.min(255, Math.round(Math.abs(val - center)));
         const w = spatialW * rangeLut[diffIdx];
@@ -356,16 +366,14 @@ function bilateralFilterLuma(
 }
 
 /**
- * Iterative Edge-Clamped Back-Projection Deconvolution on Luminance:
- * Reverses lens/resampling/JPEG softness by pulling blurred edge slopes tight toward crisp edges
- * while clamping inside local 3x3 neighbor bounds to avoid harsh ringing halos.
+ * Edge-Clamped Back-Projection Deconvolution on Luminance.
  */
 export function deconvolveLuma(
   src: Float32Array,
   width: number,
   height: number,
   strength01: number,
-  iterations = 2
+  iterations = 1
 ): Float32Array {
   if (strength01 <= 0.01 || width < 3 || height < 3 || iterations <= 0) {
     return new Float32Array(src);
@@ -397,8 +405,7 @@ export function deconvolveLuma(
   }
 
   let cur = new Float32Array(src);
-  const stepAlpha = 0.45 + strength01 * 0.55;
-  // Keep native deconvolution tightly within local neighborhood to prevent double-ringing before Catmull-Rom upscale
+  const stepAlpha = 0.4 + strength01 * 0.45;
   const overshootTol = 2 + strength01 * 4;
 
   for (let it = 0; it < iterations; it++) {
@@ -418,231 +425,12 @@ export function deconvolveLuma(
 }
 
 /**
- * Pure-JS Crisp Catmull-Rom Bicubic Resampler (a = -0.65, Photoshop "Bicubic Sharper" curve).
- * Unlike browser bilinear canvas scaling, negative cubic lobes actively preserve crisp edges
- * when enlarging photos to HD/2K.
- */
-export function resampleBicubicCatmullRom(
-  input: Uint8ClampedArray,
-  srcW: number,
-  srcH: number,
-  dstW: number,
-  dstH: number
-): Uint8ClampedArray {
-  if (srcW <= 0 || srcH <= 0 || dstW <= 0 || dstH <= 0) {
-    return new Uint8ClampedArray(0);
-  }
-  if (srcW === dstW && srcH === dstH) {
-    return new Uint8ClampedArray(input);
-  }
-
-  const a = -0.65; // Crisp bicubic spline coefficient
-  const cubicWeight = (x: number): number => {
-    const ax = x < 0 ? -x : x;
-    if (ax < 1) {
-      return ((a + 2) * ax - (a + 3)) * ax * ax + 1;
-    }
-    if (ax < 2) {
-      return ((a * ax - 5 * a) * ax + 8 * a) * ax - 4 * a;
-    }
-    return 0;
-  };
-
-  // Precompute horizontal tap indices and normalized weights
-  const xIndices = new Int32Array(dstW * 4);
-  const xWeights = new Float32Array(dstW * 4);
-  const scaleX = srcW / dstW;
-
-  for (let dx = 0; dx < dstW; dx++) {
-    const sx = (dx + 0.5) * scaleX - 0.5;
-    const base = Math.floor(sx);
-    let wSum = 0;
-    for (let k = 0; k < 4; k++) {
-      const tap = base + k - 1;
-      const clampedTap = tap < 0 ? 0 : tap >= srcW ? srcW - 1 : tap;
-      const w = cubicWeight(sx - tap);
-      xIndices[dx * 4 + k] = clampedTap;
-      xWeights[dx * 4 + k] = w;
-      wSum += w;
-    }
-    if (Math.abs(wSum) > 1e-6) {
-      const inv = 1 / wSum;
-      xWeights[dx * 4] *= inv;
-      xWeights[dx * 4 + 1] *= inv;
-      xWeights[dx * 4 + 2] *= inv;
-      xWeights[dx * 4 + 3] *= inv;
-    }
-  }
-
-  // Horizontal pass -> Float32 buffer (dstW x srcH x 4)
-  const temp = new Float32Array(dstW * srcH * 4);
-  for (let sy = 0; sy < srcH; sy++) {
-    const srcRow = sy * srcW * 4;
-    const dstRow = sy * dstW * 4;
-    for (let dx = 0; dx < dstW; dx++) {
-      const kOff = dx * 4;
-      const i0 = srcRow + xIndices[kOff] * 4;
-      const i1 = srcRow + xIndices[kOff + 1] * 4;
-      const i2 = srcRow + xIndices[kOff + 2] * 4;
-      const i3 = srcRow + xIndices[kOff + 3] * 4;
-
-      const w0 = xWeights[kOff];
-      const w1 = xWeights[kOff + 1];
-      const w2 = xWeights[kOff + 2];
-      const w3 = xWeights[kOff + 3];
-
-      const outIdx = dstRow + dx * 4;
-      temp[outIdx] = input[i0] * w0 + input[i1] * w1 + input[i2] * w2 + input[i3] * w3;
-      temp[outIdx + 1] =
-        input[i0 + 1] * w0 + input[i1 + 1] * w1 + input[i2 + 1] * w2 + input[i3 + 1] * w3;
-      temp[outIdx + 2] =
-        input[i0 + 2] * w0 + input[i1 + 2] * w1 + input[i2 + 2] * w2 + input[i3 + 2] * w3;
-      temp[outIdx + 3] =
-        input[i0 + 3] * w0 + input[i1 + 3] * w1 + input[i2 + 3] * w2 + input[i3 + 3] * w3;
-    }
-  }
-
-  // Precompute vertical tap indices and normalized weights
-  const yIndices = new Int32Array(dstH * 4);
-  const yWeights = new Float32Array(dstH * 4);
-  const scaleY = srcH / dstH;
-
-  for (let dy = 0; dy < dstH; dy++) {
-    const sy = (dy + 0.5) * scaleY - 0.5;
-    const base = Math.floor(sy);
-    let wSum = 0;
-    for (let k = 0; k < 4; k++) {
-      const tap = base + k - 1;
-      const clampedTap = tap < 0 ? 0 : tap >= srcH ? srcH - 1 : tap;
-      const w = cubicWeight(sy - tap);
-      yIndices[dy * 4 + k] = clampedTap;
-      yWeights[dy * 4 + k] = w;
-      wSum += w;
-    }
-    if (Math.abs(wSum) > 1e-6) {
-      const inv = 1 / wSum;
-      yWeights[dy * 4] *= inv;
-      yWeights[dy * 4 + 1] *= inv;
-      yWeights[dy * 4 + 2] *= inv;
-      yWeights[dy * 4 + 3] *= inv;
-    }
-  }
-
-  // Vertical pass -> Uint8ClampedArray (dstW x dstH x 4)
-  const out = new Uint8ClampedArray(dstW * dstH * 4);
-  const rowStride = dstW * 4;
-  for (let dy = 0; dy < dstH; dy++) {
-    const kOff = dy * 4;
-    const r0 = yIndices[kOff] * rowStride;
-    const r1 = yIndices[kOff + 1] * rowStride;
-    const r2 = yIndices[kOff + 2] * rowStride;
-    const r3 = yIndices[kOff + 3] * rowStride;
-
-    const w0 = yWeights[kOff];
-    const w1 = yWeights[kOff + 1];
-    const w2 = yWeights[kOff + 2];
-    const w3 = yWeights[kOff + 3];
-
-    const outRow = dy * rowStride;
-    for (let dx = 0; dx < dstW; dx++) {
-      const col = dx * 4;
-      const p0 = r0 + col;
-      const p1 = r1 + col;
-      const p2 = r2 + col;
-      const p3 = r3 + col;
-      const o = outRow + col;
-
-      out[o] = clampByte(temp[p0] * w0 + temp[p1] * w1 + temp[p2] * w2 + temp[p3] * w3);
-      out[o + 1] = clampByte(
-        temp[p0 + 1] * w0 + temp[p1 + 1] * w1 + temp[p2 + 1] * w2 + temp[p3 + 1] * w3
-      );
-      out[o + 2] = clampByte(
-        temp[p0 + 2] * w0 + temp[p1 + 2] * w1 + temp[p2 + 2] * w2 + temp[p3 + 2] * w3
-      );
-      out[o + 3] = clampByte(
-        temp[p0 + 3] * w0 + temp[p1 + 3] * w1 + temp[p2 + 3] * w2 + temp[p3 + 3] * w3
-      );
-    }
-  }
-
-  return out;
-}
-
-/**
- * Applies native-resolution bilateral noise cleaning + iterative back-projection deconvolution
- * directly onto an RGBA buffer BEFORE upscaling, so blurry web photos recover crisp edge slopes
- * before Catmull-Rom enlargement.
- */
-export function preSharpenNativeRgba(
-  input: Uint8ClampedArray,
-  width: number,
-  height: number,
-  rawParams: EnhanceParams
-): Uint8ClampedArray {
-  const params = clampEnhanceParams(rawParams);
-  const pixelCount = width * height;
-  if (pixelCount <= 0 || input.length < pixelCount * 4) {
-    return new Uint8ClampedArray(input);
-  }
-
-  const sharpStrength = params.sharpen / 100;
-  const smoothStrength = params.smoothSkin / 100;
-  if (sharpStrength <= 0.01 && smoothStrength <= 0.01) {
-    return new Uint8ClampedArray(input);
-  }
-
-  const lum = new Float32Array(pixelCount);
-  for (let i = 0, p = 0; i < pixelCount; i++, p += 4) {
-    lum[i] = 0.299 * input[p] + 0.587 * input[p + 1] + 0.114 * input[p + 2];
-  }
-
-  const denoisedLum =
-    smoothStrength > 0.02
-      ? bilateralFilterLuma(lum, width, height, smoothStrength * 0.72)
-      : lum;
-
-  const iterations = sharpStrength >= 0.85 ? 3 : sharpStrength >= 0.4 ? 2 : 1;
-  const targetLum =
-    sharpStrength > 0.05
-      ? deconvolveLuma(denoisedLum, width, height, sharpStrength, iterations)
-      : denoisedLum;
-
-  const out = new Uint8ClampedArray(input.length);
-  for (let i = 0, p = 0; i < pixelCount; i++, p += 4) {
-    const a0 = input[p + 3];
-    if (a0 === 0) {
-      out[p] = 0;
-      out[p + 1] = 0;
-      out[p + 2] = 0;
-      out[p + 3] = 0;
-      continue;
-    }
-    const l0 = lum[i];
-    const lNew = targetLum[i];
-    if (l0 > 6) {
-      const ratio = lNew / l0;
-      out[p] = clampByte(input[p] * ratio);
-      out[p + 1] = clampByte(input[p + 1] * ratio);
-      out[p + 2] = clampByte(input[p + 2] * ratio);
-    } else {
-      const delta = lNew - l0;
-      out[p] = clampByte(input[p] + delta);
-      out[p + 1] = clampByte(input[p + 1] + delta);
-      out[p + 2] = clampByte(input[p + 2] + delta);
-    }
-    out[p + 3] = a0;
-  }
-
-  return out;
-}
-
-/**
- * Pure pixel-level Ultra-Crisp Studio Enhancement Engine:
+ * Fast, Natural Studio Local Pixel Enhancement Engine:
  * - Edge-Preserving Bilateral Skin/Noise Clean
- * - Multi-Scale Luminance Razor Unsharp (1px Micro-Detail + 2.5px Edge Acutance)
- * - 3x3 Neighbor Anti-Halo Overshoot Clamping (allows high sharpening without white halos)
- * - Wide-Radius Local Clarity & Anti-Haze ("Trong veo")
- * - Auto-Levels + Shadow Recovery + Skin-Safe Natural Vibrance
+ * - Natural Multi-Scale Luminance Sharpening (clean micro-detail without harsh JPEG crunch)
+ * - 3x3 Neighbor Anti-Halo Overshoot Clamping
+ * - Wide-Radius Local Clarity & Anti-Haze
+ * - Auto-Levels + Shadow Recovery + Skin-Safe Vibrance
  */
 export function enhanceRgbaPixels(
   input: Uint8ClampedArray,
@@ -659,9 +447,8 @@ export function enhanceRgbaPixels(
   const out = new Uint8ClampedArray(input.length);
   const lum = new Float32Array(pixelCount);
 
-  // Build luminance & histogram in one pass
   const hist = new Uint32Array(256);
-  const stride = Math.max(1, Math.floor(pixelCount / 120000));
+  const stride = Math.max(1, Math.floor(pixelCount / 100000));
   let sampledCount = 0;
 
   for (let i = 0, p = 0; i < pixelCount; i++, p += 4) {
@@ -673,12 +460,12 @@ export function enhanceRgbaPixels(
     }
   }
 
-  // 1. Histogram percentile bounds for crisp Auto-Tone & Anti-Haze Black Anchor
+  // 1. Auto-Tone Histogram Bounds
   let lowBound = 0;
   let highBound = 255;
   if (sampledCount > 50 && params.autoTone > 0) {
-    const lowTarget = sampledCount * 0.005;
-    const highTarget = sampledCount * 0.995;
+    const lowTarget = sampledCount * 0.006;
+    const highTarget = sampledCount * 0.994;
     let acc = 0;
     for (let b = 0; b < 256; b++) {
       acc += hist[b];
@@ -699,43 +486,36 @@ export function enhanceRgbaPixels(
 
   const toneStrength = params.autoTone / 100;
   const canStretchLevels = toneStrength > 0 && highBound - lowBound > 24;
-  const effectiveLow = canStretchLevels ? Math.min(54, lowBound * 0.9) : 0;
+  const effectiveLow = canStretchLevels ? Math.min(50, lowBound * 0.88) : 0;
   const effectiveHigh = canStretchLevels
-    ? Math.max(202, highBound + (255 - highBound) * 0.12)
+    ? Math.max(204, highBound + (255 - highBound) * 0.14)
     : 255;
   const levelSpan = Math.max(1, effectiveHigh - effectiveLow);
-  const levelBlend = toneStrength * 0.72;
+  const levelBlend = toneStrength * 0.68;
 
   const sharpStrength = params.sharpen / 100;
   const clarityStrength = params.clarity / 100;
   const smoothStrength = params.smoothSkin / 100;
   const vibranceStrength = params.vibrance / 100;
 
-  // 2. Edge-preserving bilateral clean FIRST (never smears real edges)
+  // 2. Bilateral Skin/Noise Clean first
   const cleanLum =
     smoothStrength > 0.01 ? bilateralFilterLuma(lum, width, height, smoothStrength) : lum;
 
-  // 3. Multi-Scale Decomposition:
-  //    blurFine (1px 3x3) -> micro texture (eyelashes, hair, eyes)
-  //    blurEdge (2.5px 2x 5x5) -> edge acutance
-  //    blurWide (~16px downsampled) -> wide local clarity / dehaze
+  // 3. Multi-Scale Decomposition
   const needSharp = sharpStrength > 0.01;
   const needClarity = clarityStrength > 0.01;
 
   const blurFine = needSharp || needClarity ? blur3x3Float(cleanLum, width, height) : cleanLum;
-  const blurEdge =
-    needSharp || needClarity
-      ? blur5x5Float(blur5x5Float(cleanLum, width, height), width, height)
-      : cleanLum;
+  const blurEdge = needSharp || needClarity ? blur5x5Float(cleanLum, width, height) : cleanLum;
   const blurWide = needClarity ? blurWideFloat(cleanLum, width, height) : cleanLum;
 
-  // High-impact razor sharpening gains (safely bounded by 3x3 neighbor anti-halo clamp)
-  const microGain = sharpStrength * 2.55;
-  const edgeGain = sharpStrength * 1.85;
-  const wideClarityGain = clarityStrength * 0.78;
-  const haloAllowance = 4 + sharpStrength * 16;
+  // Refined natural studio sharpening (crisp without crunchy skin halos)
+  const microGain = sharpStrength * 1.65;
+  const edgeGain = sharpStrength * 1.15;
+  const wideClarityGain = clarityStrength * 0.65;
+  const haloAllowance = 4 + sharpStrength * 12;
 
-  // 4. Per-pixel Studio Pipeline with 3x3 Anti-Halo Overshoot Clamping
   for (let y = 0; y < height; y++) {
     const ym1 = (y > 0 ? y - 1 : 0) * width;
     const y0 = y * width;
@@ -763,7 +543,6 @@ export function enhanceRgbaPixels(
       const lEdge = blurEdge[i];
       const lWide = blurWide[i];
 
-      // A. Tone + Shadow Recovery + Studio S-curve
       let targetL = lClean;
       if (toneStrength > 0) {
         if (canStretchLevels) {
@@ -772,29 +551,26 @@ export function enhanceRgbaPixels(
         }
         if (targetL < 115) {
           const shadowWeight = 1 - targetL / 115;
-          targetL += toneStrength * 15 * shadowWeight * (targetL / 115 + 0.22);
+          targetL += toneStrength * 14 * shadowWeight * (targetL / 115 + 0.22);
         }
       }
 
       if (clarityStrength > 0) {
         const norm = targetL / 255;
-        const sCurve = norm - 0.16 * clarityStrength * Math.sin(norm * Math.PI * 2);
+        const sCurve = norm - 0.13 * clarityStrength * Math.sin(norm * Math.PI * 2);
         targetL = Math.max(0, Math.min(255, sCurve * 255));
       }
 
-      // B. Wide-Radius Local Clarity / Anti-Haze ("Trong veo")
       if (needClarity) {
         const wideDetail = lEdge - lWide;
-        const clarityDelta = Math.max(-36, Math.min(36, wideClarityGain * wideDetail));
+        const clarityDelta = Math.max(-30, Math.min(30, wideClarityGain * wideDetail));
         targetL += clarityDelta;
       }
 
-      // C. Multi-Scale Razor Sharpening with 3x3 Neighbor Anti-Halo Clamping
       if (needSharp) {
         const microDetail = lClean - lFine;
         const edgeDetail = lFine - lEdge;
-        // Soft noise gate only on tiny sub-0.6 ripples when smoothSkin is active
-        const noiseGate = smoothStrength * 0.65;
+        const noiseGate = smoothStrength * 1.1;
         const gatedMicro =
           Math.abs(microDetail) > noiseGate
             ? microDetail - Math.sign(microDetail) * noiseGate
@@ -802,7 +578,6 @@ export function enhanceRgbaPixels(
 
         const rawSharpDelta = microGain * gatedMicro + edgeGain * edgeDetail;
 
-        // Compute local 3x3 min/max bounds around pixel (x, y) to prevent ugly ringing halos
         const xm1 = x > 0 ? x - 1 : 0;
         const xp1 = x + 1 < width ? x + 1 : width - 1;
         const minN = Math.min(
@@ -842,7 +617,6 @@ export function enhanceRgbaPixels(
 
       targetL = Math.max(0, Math.min(255, targetL));
 
-      // D. Apply Luminance Change Proportionally to RGB (preserves hue cleanly)
       let r = r0;
       let g = g0;
       let b = b0;
@@ -861,7 +635,6 @@ export function enhanceRgbaPixels(
         }
       }
 
-      // E. Skin-Safe Natural Vibrance
       if (vibranceStrength > 0) {
         const maxC = Math.max(r, g, b);
         const minC = Math.min(r, g, b);
@@ -870,8 +643,8 @@ export function enhanceRgbaPixels(
           const sat = deltaC / maxC;
           const avgL = 0.299 * r + 0.587 * g + 0.114 * b;
           const isWarmSkin = r > g && g > b && r - b < 110;
-          const skinDampen = isWarmSkin ? 0.62 : 1.0;
-          const boost = 1 + vibranceStrength * 0.58 * (1 - sat * 0.85) * skinDampen;
+          const skinDampen = isWarmSkin ? 0.6 : 1.0;
+          const boost = 1 + vibranceStrength * 0.55 * (1 - sat * 0.85) * skinDampen;
           r = avgL + (r - avgL) * boost;
           g = avgL + (g - avgL) * boost;
           b = avgL + (b - avgL) * boost;
@@ -895,6 +668,8 @@ export interface EnhancedImageResult {
   outputWidth: number;
   outputHeight: number;
   upscaled: boolean;
+  engine: EnhanceEngineType;
+  modelUsed?: string;
 }
 
 function loadCorsImage(src: string): Promise<HTMLImageElement> {
@@ -918,13 +693,211 @@ function loadCorsImage(src: string): Promise<HTMLImageElement> {
   });
 }
 
+function loadImageDimensions(src: string): Promise<{ width: number; height: number }> {
+  return new Promise((resolve) => {
+    const img = new window.Image();
+    img.onload = () =>
+      resolve({
+        width: Math.max(1, img.naturalWidth || img.width || 1),
+        height: Math.max(1, img.naturalHeight || img.height || 1),
+      });
+    img.onerror = () => resolve({ width: 0, height: 0 });
+    img.src = src;
+  });
+}
+
+function drawProgressiveCanvasUpscale(
+  img: HTMLImageElement,
+  targetW: number,
+  targetH: number
+): HTMLCanvasElement {
+  const natW = Math.max(1, img.naturalWidth || img.width);
+  const natH = Math.max(1, img.naturalHeight || img.height);
+
+  let currentCanvas: HTMLCanvasElement | null = null;
+  let curW = natW;
+  let curH = natH;
+
+  if (targetW > curW * 1.45) {
+    const midW = Math.round((curW + targetW) * 0.52);
+    const midH = Math.round((curH + targetH) * 0.52);
+    const stepCanvas = document.createElement('canvas');
+    stepCanvas.width = midW;
+    stepCanvas.height = midH;
+    const sCtx = stepCanvas.getContext('2d');
+    if (sCtx) {
+      sCtx.imageSmoothingEnabled = true;
+      sCtx.imageSmoothingQuality = 'high';
+      sCtx.drawImage(img, 0, 0, midW, midH);
+      currentCanvas = stepCanvas;
+      curW = midW;
+      curH = midH;
+    }
+  }
+
+  const outCanvas = document.createElement('canvas');
+  outCanvas.width = targetW;
+  outCanvas.height = targetH;
+  const ctx = outCanvas.getContext('2d');
+  if (!ctx) throw new Error('Trình duyệt không hỗ trợ xử lý ảnh 2D Canvas.');
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+  if (currentCanvas) {
+    ctx.drawImage(currentCanvas, 0, 0, curW, curH, 0, 0, targetW, targetH);
+  } else {
+    ctx.drawImage(img, 0, 0, targetW, targetH);
+  }
+  return outCanvas;
+}
+
 /**
- * Full Browser Pipeline:
- * 1. Extract native pixel buffer
- * 2. Run native-scale Bilateral Clean + Iterative Deconvolution (if upscaling or high sharp)
- * 3. Upscale/Resample using Pure-JS Crisp Catmull-Rom Bicubic (a = -0.65)
- * 4. Run Multi-Scale Razor Sharpening + Wide Clarity + Anti-Halo + Studio Tone
- * 5. Output crisp JPEG (q=0.97) or lossless PNG when transparent
+ * Prepares a compact upload data URL (max 1536px long side, JPEG q=0.92) for local/blob files
+ * before calling /api/restore-photo so uploads are fast and well within request limits.
+ */
+async function prepareCompactDataUrlForAi(
+  src: string
+): Promise<{ imageDataUrl: string; width: number; height: number }> {
+  const img = await loadCorsImage(src);
+  const natW = Math.max(1, img.naturalWidth || img.width);
+  const natH = Math.max(1, img.naturalHeight || img.height);
+  const longSide = Math.max(natW, natH);
+  const maxSendSide = 1536;
+  const scale = longSide > maxSendSide ? maxSendSide / longSide : 1;
+  const w = Math.max(1, Math.round(natW * scale));
+  const h = Math.max(1, Math.round(natH * scale));
+
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) throw new Error('Không thể khởi tạo 2D Canvas để gửi ảnh lên AI.');
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(img, 0, 0, w, h);
+
+  return {
+    imageDataUrl: canvas.toDataURL('image/jpeg', 0.92),
+    width: natW,
+    height: natH,
+  };
+}
+
+export function computeCenterCropForAspect(
+  outW: number,
+  outH: number,
+  origW: number,
+  origH: number
+): { sx: number; sy: number; sw: number; sh: number; needsCrop: boolean } {
+  if (origW <= 0 || origH <= 0 || outW <= 0 || outH <= 0) {
+    return { sx: 0, sy: 0, sw: Math.max(1, outW), sh: Math.max(1, outH), needsCrop: false };
+  }
+  const origAspect = origW / origH;
+  const outAspect = outW / outH;
+  if (Math.abs(origAspect - outAspect) / origAspect <= 0.012) {
+    return { sx: 0, sy: 0, sw: outW, sh: outH, needsCrop: false };
+  }
+  if (outAspect < origAspect) {
+    const sw = outW;
+    const sh = Math.max(1, Math.min(outH, Math.round(outW / origAspect)));
+    const sy = Math.floor((outH - sh) / 2);
+    return { sx: 0, sy, sw, sh, needsCrop: true };
+  } else {
+    const sh = outH;
+    const sw = Math.max(1, Math.min(outW, Math.round(outH * origAspect)));
+    const sx = Math.floor((outW - sw) / 2);
+    return { sx, sy: 0, sw, sh, needsCrop: true };
+  }
+}
+
+async function alignRestoredToOriginalAspect(
+  restoredDataUrl: string,
+  origW: number,
+  origH: number
+): Promise<{ dataUrl: string; width: number; height: number }> {
+  const img = await loadCorsImage(restoredDataUrl);
+  const outW = Math.max(1, img.naturalWidth || img.width);
+  const outH = Math.max(1, img.naturalHeight || img.height);
+  const crop = computeCenterCropForAspect(outW, outH, origW, origH);
+  if (!crop.needsCrop) {
+    return { dataUrl: restoredDataUrl, width: outW, height: outH };
+  }
+  const canvas = document.createElement('canvas');
+  canvas.width = crop.sw;
+  canvas.height = crop.sh;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    return { dataUrl: restoredDataUrl, width: outW, height: outH };
+  }
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(img, crop.sx, crop.sy, crop.sw, crop.sh, 0, 0, crop.sw, crop.sh);
+  return {
+    dataUrl: canvas.toDataURL('image/jpeg', 0.96),
+    width: crop.sw,
+    height: crop.sh,
+  };
+}
+
+/**
+ * Real AI Photo Restoration via server-side /api/restore-photo (Gemini Nano Banana 2.1 2K / 3.1 Flash Lite Image).
+ * Restores eyes, eyelashes, hair strands, natural skin texture, clothing & studio lighting while locking identity & framing.
+ */
+export async function restoreImageWithAi(
+  src: string,
+  mode: 'ai_restore_pro' | 'ai_restore_fast' = 'ai_restore_pro'
+): Promise<EnhancedImageResult> {
+  const isRemoteHttp = /^https?:\/\//i.test(src);
+  let payload: Record<string, any> = { mode };
+  let origW = 0;
+  let origH = 0;
+
+  if (isRemoteHttp) {
+    const dims = await loadImageDimensions(src);
+    origW = dims.width;
+    origH = dims.height;
+    payload.imageUrl = src;
+    if (origW > 0 && origH > 0) {
+      payload.naturalWidth = origW;
+      payload.naturalHeight = origH;
+    }
+  } else {
+    const prepared = await prepareCompactDataUrlForAi(src);
+    origW = prepared.width;
+    origH = prepared.height;
+    payload.imageDataUrl = prepared.imageDataUrl;
+    payload.naturalWidth = origW;
+    payload.naturalHeight = origH;
+  }
+
+  const response = await fetch('/api/restore-photo', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok || !data?.ok || !data?.restoredDataUrl) {
+    throw new Error(data?.error || `Lỗi AI phục chế ảnh (HTTP ${response.status}).`);
+  }
+
+  const aligned = await alignRestoredToOriginalAspect(data.restoredDataUrl, origW, origH);
+  const finalOutW = aligned.width || origW;
+  const finalOutH = aligned.height || origH;
+
+  return {
+    enhancedDataUrl: aligned.dataUrl,
+    originalWidth: origW || finalOutW,
+    originalHeight: origH || finalOutH,
+    outputWidth: finalOutW,
+    outputHeight: finalOutH,
+    upscaled: finalOutW > origW || finalOutH > origH,
+    engine: 'ai',
+    modelUsed: data.model,
+  };
+}
+
+/**
+ * Fast Browser-Local Studio Enhancement Pipeline (<120ms, zero API cost).
  */
 export async function enhanceImageSource(
   src: string,
@@ -940,39 +913,12 @@ export async function enhanceImageSource(
     params.upscaleMinLongSide
   );
 
-  let workingPixels: Uint8ClampedArray;
-  let workW = targetW;
-  let workH = targetH;
+  const workCanvas = drawProgressiveCanvasUpscale(img, targetW, targetH);
+  const ctx = workCanvas.getContext('2d');
+  if (!ctx) throw new Error('Cannot access canvas 2d context');
 
-  if (targetW >= natW && targetH >= natH) {
-    // Extract exact native pixels first so pre-deconvolution & Catmull-Rom preserve 100% sharpness
-    const srcCanvas = document.createElement('canvas');
-    srcCanvas.width = natW;
-    srcCanvas.height = natH;
-    const srcCtx = srcCanvas.getContext('2d');
-    if (!srcCtx) throw new Error('Trình duyệt không hỗ trợ xử lý ảnh 2D Canvas.');
-    srcCtx.drawImage(img, 0, 0, natW, natH);
-    const nativeData = srcCtx.getImageData(0, 0, natW, natH).data;
-
-    const preSharpened = preSharpenNativeRgba(nativeData, natW, natH, params);
-    workingPixels =
-      targetW !== natW || targetH !== natH
-        ? resampleBicubicCatmullRom(preSharpened, natW, natH, targetW, targetH)
-        : preSharpened;
-  } else {
-    // Source is ultra-high-res (>2400px); downsample smoothly first, then sharpen at target HD
-    const downCanvas = document.createElement('canvas');
-    downCanvas.width = targetW;
-    downCanvas.height = targetH;
-    const dCtx = downCanvas.getContext('2d');
-    if (!dCtx) throw new Error('Trình duyệt không hỗ trợ xử lý ảnh 2D Canvas.');
-    dCtx.imageSmoothingEnabled = true;
-    dCtx.imageSmoothingQuality = 'high';
-    dCtx.drawImage(img, 0, 0, targetW, targetH);
-    workingPixels = dCtx.getImageData(0, 0, targetW, targetH).data;
-  }
-
-  const enhancedPixels = enhanceRgbaPixels(workingPixels, workW, workH, params);
+  const imgData = ctx.getImageData(0, 0, targetW, targetH);
+  const enhancedPixels = enhanceRgbaPixels(imgData.data, targetW, targetH, params);
 
   let hasAlpha = false;
   for (let p = 3; p < enhancedPixels.length; p += 64) {
@@ -982,25 +928,34 @@ export async function enhanceImageSource(
     }
   }
 
-  const outCanvas = document.createElement('canvas');
-  outCanvas.width = workW;
-  outCanvas.height = workH;
-  const outCtx = outCanvas.getContext('2d');
-  if (!outCtx) throw new Error('Cannot access canvas 2d context');
-
-  const outImgData = new ImageData(new Uint8ClampedArray(enhancedPixels), workW, workH);
-  outCtx.putImageData(outImgData, 0, 0);
+  const outImgData = new ImageData(new Uint8ClampedArray(enhancedPixels), targetW, targetH);
+  ctx.putImageData(outImgData, 0, 0);
 
   const enhancedDataUrl = hasAlpha
-    ? outCanvas.toDataURL('image/png')
-    : outCanvas.toDataURL('image/jpeg', 0.97);
+    ? workCanvas.toDataURL('image/png')
+    : workCanvas.toDataURL('image/jpeg', 0.96);
 
   return {
     enhancedDataUrl,
     originalWidth: natW,
     originalHeight: natH,
-    outputWidth: workW,
-    outputHeight: workH,
+    outputWidth: targetW,
+    outputHeight: targetH,
     upscaled,
+    engine: 'local',
   };
+}
+
+/**
+ * Unified dispatcher: routes AI presets to /api/restore-photo and local/custom presets to fast local Studio engine.
+ */
+export async function enhanceOrRestoreImage(
+  src: string,
+  presetId: EnhancePresetId,
+  params: EnhanceParams
+): Promise<EnhancedImageResult> {
+  if (isAiEnhancePreset(presetId)) {
+    return restoreImageWithAi(src, presetId);
+  }
+  return enhanceImageSource(src, params);
 }

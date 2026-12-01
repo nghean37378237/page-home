@@ -28,6 +28,10 @@ import {
   linkChaptersContentOnMoviesHd4k,
   fetchLinkedChaptersForStory,
 } from './src/server/moviesHd4kService';
+import {
+  restorePhotoWithGemini,
+  formatGeminiRestoreError,
+} from './src/server/photoRestoreService';
 
 function resolveServerPort(): number {
   const args = process.argv.slice(2);
@@ -115,6 +119,28 @@ async function startServer() {
       res.status(400).json({
         ok: false,
         error: error?.message || 'Không thể lấy ảnh từ đường dẫn bài viết này',
+      });
+    }
+  });
+
+  // API Route: AI Phục Chế & Làm Nét Ảnh Gốc 2K/HD (Server-side Gemini Image Editing)
+  app.post('/api/restore-photo', async (req, res) => {
+    try {
+      const body = req.body || {};
+      const result = await restorePhotoWithGemini({
+        imageDataUrl: typeof body.imageDataUrl === 'string' ? body.imageDataUrl : undefined,
+        imageUrl: typeof body.imageUrl === 'string' ? body.imageUrl : undefined,
+        mode: body.mode === 'ai_restore_fast' ? 'ai_restore_fast' : 'ai_restore_pro',
+        naturalWidth: body.naturalWidth ? Number(body.naturalWidth) : undefined,
+        naturalHeight: body.naturalHeight ? Number(body.naturalHeight) : undefined,
+      });
+      res.json(result);
+    } catch (error: any) {
+      console.error('[/api/restore-photo] Error:', error);
+      const formatted = formatGeminiRestoreError(error);
+      res.status(formatted.status).json({
+        ok: false,
+        error: formatted.message,
       });
     }
   });
