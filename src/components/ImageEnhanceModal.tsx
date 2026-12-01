@@ -8,6 +8,7 @@ import {
   RefreshCw,
   Eye,
   ArrowLeftRight,
+  ZoomIn,
 } from 'lucide-react';
 import {
   ENHANCE_PRESETS,
@@ -55,6 +56,8 @@ export const ImageEnhanceModal: React.FC<ImageEnhanceModalProps> = ({
   const [draftParams, setDraftParams] = useState<EnhanceParams>(params);
   const [splitPercent, setSplitPercent] = useState<number>(52);
   const [isDraggingSplit, setIsDraggingSplit] = useState<boolean>(false);
+  const [zoomScale, setZoomScale] = useState<1 | 2 | 3>(1);
+  const [zoomFocus, setZoomFocus] = useState<'top' | 'center' | 'bottom'>('top');
   const [previewResult, setPreviewResult] = useState<{
     enhancedUrl: string;
     origW: number;
@@ -72,6 +75,8 @@ export const ImageEnhanceModal: React.FC<ImageEnhanceModalProps> = ({
       setDraftPresetId(presetId);
       setDraftParams(params);
       setSplitPercent(52);
+      setZoomScale(1);
+      setZoomFocus('top');
       setPreviewError(null);
     }
   }, [isOpen, initialIndex, presetId, params, photos.length]);
@@ -80,9 +85,57 @@ export const ImageEnhanceModal: React.FC<ImageEnhanceModalProps> = ({
   const originalSrc = currentPhoto ? originalsMap[currentPhoto] || currentPhoto : '';
   const isAlreadyEnhanced = Boolean(currentPhoto && originalsMap[currentPhoto]);
 
+  const paramsMatch = (a: EnhanceParams, b: EnhanceParams) =>
+    a.sharpen === b.sharpen &&
+    a.clarity === b.clarity &&
+    a.vibrance === b.vibrance &&
+    a.autoTone === b.autoTone &&
+    a.smoothSkin === b.smoothSkin &&
+    a.upscaleMinLongSide === b.upscaleMinLongSide;
+
   useEffect(() => {
     if (!isOpen || !originalSrc) return;
     let cancelled = false;
+
+    if (isAlreadyEnhanced && paramsMatch(draftParams, params)) {
+      setIsRenderingPreview(false);
+      setPreviewError(null);
+      const imgOrig = new window.Image();
+      const imgOut = new window.Image();
+      let origSize = { w: 0, h: 0 };
+      let outSize = { w: 0, h: 0 };
+      const syncSizes = () => {
+        if (cancelled) return;
+        setPreviewResult({
+          enhancedUrl: currentPhoto,
+          origW: origSize.w,
+          origH: origSize.h,
+          outW: outSize.w,
+          outH: outSize.h,
+        });
+      };
+      imgOrig.onload = () => {
+        origSize = { w: imgOrig.naturalWidth, h: imgOrig.naturalHeight };
+        if (outSize.w > 0) syncSizes();
+      };
+      imgOut.onload = () => {
+        outSize = { w: imgOut.naturalWidth, h: imgOut.naturalHeight };
+        if (origSize.w > 0) syncSizes();
+      };
+      imgOrig.src = originalSrc;
+      imgOut.src = currentPhoto;
+      setPreviewResult({
+        enhancedUrl: currentPhoto,
+        origW: 0,
+        origH: 0,
+        outW: 0,
+        outH: 0,
+      });
+      return () => {
+        cancelled = true;
+      };
+    }
+
     setIsRenderingPreview(true);
     setPreviewError(null);
 
@@ -112,7 +165,7 @@ export const ImageEnhanceModal: React.FC<ImageEnhanceModalProps> = ({
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [isOpen, originalSrc, draftParams]);
+  }, [isOpen, originalSrc, currentPhoto, isAlreadyEnhanced, draftParams, params]);
 
   useEffect(() => {
     if (!isDraggingSplit) return;
@@ -151,7 +204,7 @@ export const ImageEnhanceModal: React.FC<ImageEnhanceModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-xs flex items-center justify-center p-3 sm:p-5"
+      className="fixed inset-0 z-50 bg-slate-950/80 flex items-center justify-center p-3 sm:p-5"
       onClick={onClose}
     >
       <div
@@ -219,6 +272,56 @@ export const ImageEnhanceModal: React.FC<ImageEnhanceModalProps> = ({
               </div>
             )}
 
+            {/* Detail Zoom Loupe Bar */}
+            <div className="flex flex-wrap items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl bg-slate-100 border border-slate-200 text-[11px]">
+              <div className="flex items-center gap-1.5">
+                <ZoomIn className="w-3.5 h-3.5 text-rose-600" />
+                <span className="font-bold text-slate-700">Soi chi tiết mắt/tóc:</span>
+                <div className="inline-flex items-center bg-white p-0.5 rounded-lg border border-slate-200">
+                  {([1, 2, 3] as const).map((z) => (
+                    <button
+                      key={z}
+                      type="button"
+                      onClick={() => setZoomScale(z)}
+                      className={`px-2 py-0.5 rounded text-[10.5px] font-bold cursor-pointer transition-colors ${
+                        zoomScale === z
+                          ? 'bg-rose-600 text-white'
+                          : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
+                      }`}
+                    >
+                      {z}x
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {zoomScale > 1 && (
+                <div className="flex items-center gap-1">
+                  <span className="text-[10.5px] font-semibold text-slate-500">Vùng soi:</span>
+                  {(
+                    [
+                      { id: 'top', label: 'Mặt / Trên' },
+                      { id: 'center', label: 'Giữa' },
+                      { id: 'bottom', label: 'Dưới' },
+                    ] as const
+                  ).map((f) => (
+                    <button
+                      key={f.id}
+                      type="button"
+                      onClick={() => setZoomFocus(f.id)}
+                      className={`px-2 py-0.5 rounded text-[10.5px] font-bold border cursor-pointer transition-colors ${
+                        zoomFocus === f.id
+                          ? 'bg-slate-900 text-white border-slate-900'
+                          : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                      }`}
+                    >
+                      {f.label}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+
             {/* Split Before/After Canvas */}
             <div
               ref={splitContainerRef}
@@ -252,7 +355,16 @@ export const ImageEnhanceModal: React.FC<ImageEnhanceModalProps> = ({
                 src={previewResult?.enhancedUrl || currentPhoto}
                 alt="Sau khi làm nét"
                 draggable={false}
-                className="w-full h-full object-contain pointer-events-none"
+                style={{
+                  transform: `scale(${zoomScale})`,
+                  transformOrigin:
+                    zoomFocus === 'top'
+                      ? '50% 22%'
+                      : zoomFocus === 'bottom'
+                        ? '50% 80%'
+                        : '50% 50%',
+                }}
+                className="w-full h-full object-contain pointer-events-none transition-transform duration-150"
               />
 
               {/* Before layer (clipped to left splitPercent%) */}
@@ -264,7 +376,16 @@ export const ImageEnhanceModal: React.FC<ImageEnhanceModalProps> = ({
                   src={originalSrc}
                   alt="Ảnh gốc"
                   draggable={false}
-                  className="w-full h-full object-contain"
+                  style={{
+                    transform: `scale(${zoomScale})`,
+                    transformOrigin:
+                      zoomFocus === 'top'
+                        ? '50% 22%'
+                        : zoomFocus === 'bottom'
+                          ? '50% 80%'
+                          : '50% 50%',
+                  }}
+                  className="w-full h-full object-contain transition-transform duration-150"
                 />
               </div>
 
@@ -332,9 +453,9 @@ export const ImageEnhanceModal: React.FC<ImageEnhanceModalProps> = ({
                       >
                         <div className="flex items-center justify-between">
                           <span className="text-xs font-extrabold text-slate-900">{p.label}</span>
-                          {p.id === 'studio_beauty' && (
-                            <span className="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[9px] font-black">
-                              Khuyên dùng
+                          {p.id === 'ultra_crisp' && (
+                            <span className="px-1.5 py-0.5 rounded bg-rose-100 text-rose-800 text-[9px] font-black">
+                              Nét Căng ⚡
                             </span>
                           )}
                         </div>
@@ -356,18 +477,18 @@ export const ImageEnhanceModal: React.FC<ImageEnhanceModalProps> = ({
                   <button
                     type="button"
                     onClick={() => {
-                      setDraftPresetId('studio_beauty');
-                      setDraftParams(getPresetParams('studio_beauty'));
+                      setDraftPresetId('ultra_crisp');
+                      setDraftParams(getPresetParams('ultra_crisp'));
                     }}
                     className="text-[10px] font-bold text-rose-600 hover:underline cursor-pointer"
                   >
-                    Mặc định Studio
+                    Mặc định Nét Căng
                   </button>
                 </div>
 
                 {[
                   { key: 'sharpen' as const, label: 'Độ sắc nét (mắt, tóc, viền)', max: 100 },
-                  { key: 'clarity' as const, label: 'Độ trong & Tương phản 3D', max: 100 },
+                  { key: 'clarity' as const, label: 'Độ trong & Xóa sương mù 3D', max: 100 },
                   { key: 'autoTone' as const, label: 'Cân bằng sáng & Vùng tối', max: 100 },
                   { key: 'vibrance' as const, label: 'Độ tươi màu tự nhiên', max: 100 },
                   { key: 'smoothSkin' as const, label: 'Mịn da & Giảm nhiễu hạt', max: 100 },
@@ -390,16 +511,17 @@ export const ImageEnhanceModal: React.FC<ImageEnhanceModalProps> = ({
                   </div>
                 ))}
 
-                <div className="pt-1 flex items-center justify-between gap-2 border-t border-slate-200/80">
+                <div className="pt-1 flex flex-wrap items-center justify-between gap-1.5 border-t border-slate-200/80">
                   <span className="text-[11px] font-semibold text-slate-700">
-                    Nâng phân giải đầu ra:
+                    Phân giải đầu ra:
                   </span>
-                  <div className="flex items-center gap-1">
+                  <div className="flex flex-wrap items-center gap-1">
                     {[
-                      { val: 0, label: 'Giữ gốc' },
-                      { val: 1600, label: 'HD 1600px' },
-                      { val: 1800, label: 'Full HD 1800' },
-                      { val: 2048, label: '2K 2048px' },
+                      { val: 0, label: 'Gốc' },
+                      { val: 1600, label: '1600px' },
+                      { val: 1800, label: '1800px' },
+                      { val: 2048, label: '2K' },
+                      { val: 2400, label: '4K' },
                     ].map((opt) => (
                       <button
                         key={opt.val}

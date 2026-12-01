@@ -670,16 +670,21 @@ export function ImageStudioTab({
   const [enhancePresetId, setEnhancePresetId] = useState<EnhancePresetId>(() => {
     try {
       const saved = localStorage.getItem('celeb24h_enhance_preset_v1') as EnhancePresetId | null;
-      if (saved === 'natural_sharp' || saved === 'studio_beauty' || saved === 'rescue_blur') {
+      if (
+        saved === 'natural_sharp' ||
+        saved === 'studio_beauty' ||
+        saved === 'ultra_crisp' ||
+        saved === 'rescue_blur'
+      ) {
         return saved;
       }
     } catch {
       // ignore storage errors
     }
-    return 'studio_beauty';
+    return 'ultra_crisp';
   });
   const [customEnhanceParams, setCustomEnhanceParams] = useState<EnhanceParams>(() =>
-    getPresetParams('studio_beauty')
+    getPresetParams('ultra_crisp')
   );
   // Maps enhanced dataUrl -> untouched original src (never double-sharpen, enables instant 1-click revert)
   const [enhancedOriginalsMap, setEnhancedOriginalsMap] = useState<Record<string, string>>({});
@@ -3368,7 +3373,7 @@ export function ImageStudioTab({
 
       setIsExporting(true);
       const canvas = await generateCanvas(2);
-      const blob = await canvasToImageBlob(canvas, format, 0.92);
+      const blob = await canvasToImageBlob(canvas, format, format === 'jpeg' ? 0.97 : 1);
 
       if (pickerResult.status === 'picked') {
         await writeBlobToPickedHandle(pickerResult.handle, blob);
@@ -6052,11 +6057,22 @@ export function ImageStudioTab({
                               <button
                                 key={presetOpt.id}
                                 type="button"
-                                onClick={() => setEnhancePresetId(presetOpt.id)}
+                                disabled={isEnhancingBatch}
+                                onClick={() => {
+                                  setEnhancePresetId(presetOpt.id);
+                                  if (
+                                    uploadedPhotos.length > 0 &&
+                                    (autoEnhanceOnUpload || enhancedCount > 0)
+                                  ) {
+                                    void handleEnhanceAllUploadedPhotos(presetOpt.id);
+                                  }
+                                }}
                                 title={presetOpt.description}
-                                className={`px-2 py-0.5 rounded-md text-[10.5px] font-bold transition-colors cursor-pointer whitespace-nowrap ${
+                                className={`px-2 py-0.5 rounded-md text-[10.5px] font-bold transition-colors cursor-pointer whitespace-nowrap disabled:opacity-60 ${
                                   isSelected
-                                    ? 'bg-slate-900 text-white'
+                                    ? presetOpt.id === 'ultra_crisp'
+                                      ? 'bg-rose-600 text-white'
+                                      : 'bg-slate-900 text-white'
                                     : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
                                 }`}
                               >
@@ -6076,7 +6092,7 @@ export function ImageStudioTab({
                               disabled={isEnhancingBatch}
                               onClick={() => void handleEnhanceAllUploadedPhotos()}
                               className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[10.5px] font-extrabold bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white cursor-pointer transition-colors whitespace-nowrap tabular-nums"
-                              title="Chạy làm nét HD, khử nhiễu, cân chỉnh ánh sáng và độ tươi màu cho toàn bộ ảnh nguồn"
+                              title="Chạy làm nét căng HD, khử mờ Deconvolution, cân chỉnh ánh sáng và độ tươi màu cho toàn bộ ảnh nguồn"
                             >
                               {isEnhancingBatch ? (
                                 <>
