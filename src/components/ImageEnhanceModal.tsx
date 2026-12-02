@@ -8,17 +8,14 @@ import {
   RefreshCw,
   ArrowLeftRight,
   ZoomIn,
-  Wand2,
-  Cpu,
+  ShieldCheck,
 } from 'lucide-react';
 import {
   ENHANCE_PRESETS,
-  EnhanceEngineType,
   EnhanceParams,
   EnhancePresetId,
-  enhanceOrRestoreImage,
+  enhanceImageSource,
   getPresetParams,
-  isAiEnhancePreset,
 } from '../utils/imageEnhancer';
 
 interface ImageEnhanceModalProps {
@@ -48,11 +45,11 @@ interface PreviewState {
   origH: number;
   outW: number;
   outH: number;
-  engine: EnhanceEngineType;
 }
 
 const paramsMatch = (a: EnhanceParams, b: EnhanceParams) =>
   a.sharpen === b.sharpen &&
+  a.deblur === b.deblur &&
   a.clarity === b.clarity &&
   a.vibrance === b.vibrance &&
   a.autoTone === b.autoTone &&
@@ -83,10 +80,8 @@ export const ImageEnhanceModal: React.FC<ImageEnhanceModalProps> = ({
   const [previewResult, setPreviewResult] = useState<PreviewState | null>(null);
   const [isRenderingPreview, setIsRenderingPreview] = useState<boolean>(false);
   const [previewError, setPreviewError] = useState<string | null>(null);
-  const [retryNonce, setRetryNonce] = useState<number>(0);
 
   const splitContainerRef = useRef<HTMLDivElement | null>(null);
-  const aiCacheRef = useRef<Map<string, PreviewState>>(new Map());
 
   useEffect(() => {
     if (isOpen) {
@@ -103,48 +98,30 @@ export const ImageEnhanceModal: React.FC<ImageEnhanceModalProps> = ({
   const currentPhoto = photos[selectedIndex] || '';
   const originalSrc = currentPhoto ? originalsMap[currentPhoto] || currentPhoto : '';
   const isAlreadyEnhanced = Boolean(currentPhoto && originalsMap[currentPhoto]);
-  const isDraftAi = isAiEnhancePreset(draftPresetId);
 
   useEffect(() => {
     if (!isOpen || !originalSrc) return;
     let cancelled = false;
 
-    const cacheKey = isDraftAi ? `${originalSrc}::${draftPresetId}` : '';
-
-    // 1. Instant reuse if already rendered in AI cache
-    if (cacheKey && aiCacheRef.current.has(cacheKey) && retryNonce === 0) {
-      setIsRenderingPreview(false);
-      setPreviewError(null);
-      setPreviewResult(aiCacheRef.current.get(cacheKey) || null);
-      return;
-    }
-
-    // 2. Instant reuse if photo in gallery is already processed with matching preset & params
     const matchesCurrentState =
-      isAlreadyEnhanced &&
-      draftPresetId === presetId &&
-      (isDraftAi || paramsMatch(draftParams, params));
+      isAlreadyEnhanced && draftPresetId === presetId && paramsMatch(draftParams, params);
 
-    if (matchesCurrentState && retryNonce === 0) {
+    if (matchesCurrentState) {
       setIsRenderingPreview(false);
       setPreviewError(null);
-      const engineGuess: EnhanceEngineType = isDraftAi ? 'ai' : 'local';
       const imgOrig = new window.Image();
       const imgOut = new window.Image();
       let origSize = { w: 0, h: 0 };
       let outSize = { w: 0, h: 0 };
       const syncSizes = () => {
         if (cancelled) return;
-        const resolved: PreviewState = {
+        setPreviewResult({
           enhancedUrl: currentPhoto,
           origW: origSize.w,
           origH: origSize.h,
           outW: outSize.w,
           outH: outSize.h,
-          engine: engineGuess,
-        };
-        if (cacheKey) aiCacheRef.current.set(cacheKey, resolved);
-        setPreviewResult(resolved);
+        });
       };
       imgOrig.onload = () => {
         origSize = { w: imgOrig.naturalWidth, h: imgOrig.naturalHeight };
@@ -162,7 +139,6 @@ export const ImageEnhanceModal: React.FC<ImageEnhanceModalProps> = ({
         origH: 0,
         outW: 0,
         outH: 0,
-        engine: engineGuess,
       });
       return () => {
         cancelled = true;
@@ -172,49 +148,32 @@ export const ImageEnhanceModal: React.FC<ImageEnhanceModalProps> = ({
     setIsRenderingPreview(true);
     setPreviewError(null);
 
-    const delayMs = isDraftAi ? 60 : 120;
     const timer = window.setTimeout(async () => {
       try {
-        const res = await enhanceOrRestoreImage(originalSrc, draftPresetId, draftParams);
+        const res = await enhanceImageSource(originalSrc, draftParams);
         if (!cancelled) {
-          const nextState: PreviewState = {
+          setPreviewResult({
             enhancedUrl: res.enhancedDataUrl,
             origW: res.originalWidth,
             origH: res.originalHeight,
             outW: res.outputWidth,
             outH: res.outputHeight,
-            engine: res.engine,
-          };
-          if (cacheKey) aiCacheRef.current.set(cacheKey, nextState);
-          setPreviewResult(nextState);
-          setRetryNonce(0);
+          });
         }
       } catch (err: any) {
         if (!cancelled) {
-          setPreviewError(err?.message || 'Không thể xử lý phục chế ảnh để xem trước.');
-          setPreviewResult(null);
+          setPreviewError(err?.message || 'Không thể xử lý làm nét ảnh này để xem trước.');
         }
       } finally {
         if (!cancelled) setIsRenderingPreview(false);
       }
-    }, delayMs);
+    }, 90);
 
     return () => {
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [
-    isOpen,
-    originalSrc,
-    currentPhoto,
-    isAlreadyEnhanced,
-    draftPresetId,
-    draftParams,
-    presetId,
-    params,
-    isDraftAi,
-    retryNonce,
-  ]);
+  }, [isOpen, originalSrc, currentPhoto, isAlreadyEnhanced, draftPresetId, draftParams, presetId, params]);
 
   useEffect(() => {
     if (!isDraggingSplit) return;
@@ -270,11 +229,15 @@ export const ImageEnhanceModal: React.FC<ImageEnhanceModalProps> = ({
               <Sparkles className="w-4 h-4" />
             </div>
             <div>
-              <h3 className="text-sm font-black text-slate-900">
-                Phục Chế Ảnh Gốc & Làm Nét Trước Khi Ghép
+              <h3 className="text-sm font-black text-slate-900 flex items-center gap-2">
+                <span>Làm Nét & Đẹp Ảnh Gốc Trước Khi Ghép</span>
+                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[10px] font-extrabold">
+                  <ShieldCheck className="w-3 h-3" />
+                  Giữ nguyên 100% ảnh gốc
+                </span>
               </h3>
               <p className="text-[11px] text-slate-500">
-                Kéo thanh chia dọc để so sánh Trước (Ảnh gốc) và Sau (AI Phục Chế 2K hoặc Studio nhanh)
+                Chỉ tăng độ nét quang học, làm trong sáng và sạch nhiễu hạt — tuyệt đối không vẽ lại hay thay đổi khuôn mặt & chi tiết ảnh
               </p>
             </div>
           </div>
@@ -282,7 +245,7 @@ export const ImageEnhanceModal: React.FC<ImageEnhanceModalProps> = ({
             type="button"
             onClick={onClose}
             className="p-1.5 rounded-lg text-slate-500 hover:text-slate-800 hover:bg-slate-200/70 cursor-pointer transition-colors"
-            aria-label="Đóng cửa sổ phục chế ảnh"
+            aria-label="Đóng cửa sổ làm nét ảnh"
           >
             <X className="w-4 h-4" />
           </button>
@@ -301,10 +264,7 @@ export const ImageEnhanceModal: React.FC<ImageEnhanceModalProps> = ({
                     <button
                       key={`enh-thumb-${idx}`}
                       type="button"
-                      onClick={() => {
-                        setSelectedIndex(idx);
-                        setRetryNonce(0);
-                      }}
+                      onClick={() => setSelectedIndex(idx)}
                       className={`relative w-12 h-12 rounded-lg overflow-hidden border-2 shrink-0 cursor-pointer transition-all ${
                         selectedIndex === idx
                           ? 'border-rose-600 ring-2 ring-rose-500/25'
@@ -408,7 +368,7 @@ export const ImageEnhanceModal: React.FC<ImageEnhanceModalProps> = ({
               {/* After layer (full right/underneath) */}
               <img
                 src={previewResult?.enhancedUrl || currentPhoto}
-                alt="Sau khi phục chế"
+                alt="Sau khi làm nét"
                 draggable={false}
                 style={{
                   transform: `scale(${zoomScale})`,
@@ -455,12 +415,7 @@ export const ImageEnhanceModal: React.FC<ImageEnhanceModalProps> = ({
               <div className="absolute top-2.5 right-2.5 px-2 py-0.5 rounded-md bg-emerald-600/95 text-white text-[10px] font-bold pointer-events-none flex items-center gap-1">
                 <Sparkles className="w-2.5 h-2.5" />
                 <span>
-                  SAU (
-                  {previewResult?.engine === 'ai' || isDraftAi
-                    ? draftPresetId === 'ai_restore_pro'
-                      ? 'AI Phục Chế 2K'
-                      : 'AI Phục Chế HD'
-                    : 'Nét Studio'}
+                  SAU (Nét HD
                   {previewResult && previewResult.outW > 0
                     ? ` • ${previewResult.outW}×${previewResult.outH}`
                     : ''}
@@ -471,40 +426,14 @@ export const ImageEnhanceModal: React.FC<ImageEnhanceModalProps> = ({
               {isRenderingPreview && (
                 <div className="absolute bottom-3 left-1/2 -translate-x-1/2 px-3 py-1.5 rounded-full bg-slate-950/90 text-white text-[11px] font-bold flex items-center gap-2 shadow-lg pointer-events-none whitespace-nowrap">
                   <RefreshCw className="w-3.5 h-3.5 animate-spin text-rose-400" />
-                  <span>
-                    {isDraftAi
-                      ? 'AI đang phục chế chi tiết mắt, tóc, da sắc nét...'
-                      : 'Đang làm nét Studio...'}
-                  </span>
+                  <span>Đang tối ưu độ nét quang học...</span>
                 </div>
               )}
             </div>
 
             {previewError && (
-              <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs flex flex-wrap items-center justify-between gap-2">
-                <span className="font-semibold flex-1">{previewError}</span>
-                <div className="flex items-center gap-1.5 shrink-0">
-                  <button
-                    type="button"
-                    onClick={() => setRetryNonce((n) => n + 1)}
-                    className="px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-bold cursor-pointer"
-                  >
-                    Thử lại
-                  </button>
-                  {isDraftAi && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setDraftPresetId('studio_beauty');
-                        setDraftParams(getPresetParams('studio_beauty'));
-                        setRetryNonce(0);
-                      }}
-                      className="px-2.5 py-1 rounded-lg bg-white hover:bg-slate-100 text-slate-700 border border-slate-300 text-[11px] font-bold cursor-pointer"
-                    >
-                      Dùng Studio tại máy
-                    </button>
-                  )}
-                </div>
+              <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs font-semibold">
+                {previewError}
               </div>
             )}
           </div>
@@ -516,12 +445,11 @@ export const ImageEnhanceModal: React.FC<ImageEnhanceModalProps> = ({
               <div className="space-y-1.5">
                 <div className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
                   <SlidersHorizontal className="w-3.5 h-3.5 text-rose-600" />
-                  <span>Chọn công nghệ phục chế & làm nét</span>
+                  <span>Chọn chế độ làm nét & đẹp ảnh gốc</span>
                 </div>
                 <div className="grid grid-cols-1 gap-1.5">
                   {ENHANCE_PRESETS.map((p) => {
                     const active = draftPresetId === p.id;
-                    const isAi = p.engine === 'ai';
                     return (
                       <button
                         key={p.id}
@@ -529,31 +457,23 @@ export const ImageEnhanceModal: React.FC<ImageEnhanceModalProps> = ({
                         onClick={() => {
                           setDraftPresetId(p.id);
                           setDraftParams(getPresetParams(p.id));
-                          setRetryNonce(0);
                         }}
                         className={`text-left px-3 py-2 rounded-xl border transition-all cursor-pointer ${
                           active
-                            ? isAi
-                              ? 'bg-rose-50 border-rose-500 ring-1 ring-rose-500/25'
-                              : 'bg-indigo-50/70 border-indigo-500 ring-1 ring-indigo-500/20'
+                            ? 'bg-rose-50 border-rose-500 ring-1 ring-rose-500/25'
                             : 'bg-white border-slate-200 hover:border-slate-300 hover:bg-slate-50'
                         }`}
                       >
                         <div className="flex items-center justify-between gap-1.5">
-                          <span className="text-xs font-extrabold text-slate-900 flex items-center gap-1.5">
-                            {isAi ? (
-                              <Wand2 className="w-3.5 h-3.5 text-rose-600 shrink-0" />
-                            ) : (
-                              <Cpu className="w-3.5 h-3.5 text-slate-500 shrink-0" />
-                            )}
-                            <span>{p.label}</span>
+                          <span className="text-xs font-extrabold text-slate-900">
+                            {p.label}
                           </span>
                           {p.badge && (
                             <span
                               className={`px-1.5 py-0.5 rounded text-[9px] font-black shrink-0 ${
-                                p.id === 'ai_restore_pro'
+                                p.id === 'net_cang_hd'
                                   ? 'bg-rose-600 text-white'
-                                  : 'bg-emerald-100 text-emerald-800'
+                                  : 'bg-slate-900 text-white'
                               }`}
                             >
                               {p.badge}
@@ -569,103 +489,77 @@ export const ImageEnhanceModal: React.FC<ImageEnhanceModalProps> = ({
                 </div>
               </div>
 
-              {/* Contextual Detail Panel: AI Info vs Local Sliders */}
-              {isDraftAi ? (
-                <div className="p-3 rounded-xl bg-rose-50/60 border border-rose-200/80 space-y-2 text-xs">
-                  <div className="flex items-center justify-between">
-                    <span className="font-extrabold text-rose-900 text-[11.5px] flex items-center gap-1.5">
-                      <Sparkles className="w-3.5 h-3.5 text-rose-600" />
-                      <span>AI Phục Chế Ảnh Gốc Chuẩn Studio</span>
-                    </span>
-                    <button
-                      type="button"
-                      disabled={isRenderingPreview}
-                      onClick={() => {
-                        aiCacheRef.current.delete(`${originalSrc}::${draftPresetId}`);
-                        setRetryNonce((n) => n + 1);
-                      }}
-                      className="text-[10.5px] font-bold text-rose-700 hover:underline disabled:opacity-50 cursor-pointer"
-                    >
-                      Chạy phục chế lại
-                    </button>
-                  </div>
-                  <ul className="text-[11px] text-slate-700 space-y-1 leading-snug">
-                    <li>• Tái tạo chi tiết thật (ánh mắt, hàng mi, sợi tóc, nếp vải) từ ảnh gốc mờ hoặc vỡ hạt.</li>
-                    <li>• Giữ nguyên 100% khuôn mặt, biểu cảm, góc chụp và bố cục để ghép khung chuẩn xác.</li>
-                    <li>• Tự cân bằng ánh sáng, khử sương mờ và giữ làn da tự nhiên không bị bệt.</li>
-                  </ul>
+              {/* Fine-tune Sliders */}
+              <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 space-y-2 text-xs">
+                <div className="flex items-center justify-between">
+                  <span className="font-bold text-slate-700 text-[11px]">
+                    Tinh chỉnh trực tiếp (Tức thì)
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDraftPresetId('net_cang_hd');
+                      setDraftParams(getPresetParams('net_cang_hd'));
+                    }}
+                    className="text-[10px] font-bold text-rose-600 hover:underline cursor-pointer"
+                  >
+                    Mặc định Nét Căng
+                  </button>
                 </div>
-              ) : (
-                <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 space-y-2 text-xs">
-                  <div className="flex items-center justify-between">
-                    <span className="font-bold text-slate-700 text-[11px]">
-                      Tinh chỉnh chi tiết tại máy (Tức thì)
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setDraftPresetId('studio_beauty');
-                        setDraftParams(getPresetParams('studio_beauty'));
-                      }}
-                      className="text-[10px] font-bold text-indigo-600 hover:underline cursor-pointer"
-                    >
-                      Mặc định Studio
-                    </button>
+
+                {[
+                  { key: 'sharpen' as const, label: 'Độ sắc nét (mắt, tóc, viền)', max: 100 },
+                  { key: 'deblur' as const, label: 'Khử mờ quang học (Deconvolution)', max: 100 },
+                  { key: 'clarity' as const, label: 'Độ trong & Khử sương mờ', max: 100 },
+                  { key: 'autoTone' as const, label: 'Cân bằng sáng & Mở vùng tối', max: 100 },
+                  { key: 'vibrance' as const, label: 'Độ tươi màu tự nhiên', max: 100 },
+                  { key: 'smoothSkin' as const, label: 'Mịn da & Sạch nhiễu hạt', max: 100 },
+                ].map((s) => (
+                  <div key={s.key} className="space-y-0.5">
+                    <div className="flex items-center justify-between text-[11px]">
+                      <span className="font-semibold text-slate-700">{s.label}</span>
+                      <span className="font-mono font-bold text-slate-900 tabular-nums">
+                        {draftParams[s.key]}%
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={s.max}
+                      value={draftParams[s.key]}
+                      onChange={(e) => updateSlider(s.key, Number(e.target.value))}
+                      className="w-full h-1.5 bg-slate-200 rounded-lg appearance-none cursor-pointer accent-rose-600"
+                    />
                   </div>
+                ))}
 
-                  {[
-                    { key: 'sharpen' as const, label: 'Độ sắc nét (mắt, tóc, viền)', max: 100 },
-                    { key: 'clarity' as const, label: 'Độ trong & Xóa sương mù 3D', max: 100 },
-                    { key: 'autoTone' as const, label: 'Cân bằng sáng & Vùng tối', max: 100 },
-                    { key: 'vibrance' as const, label: 'Độ tươi màu tự nhiên', max: 100 },
-                    { key: 'smoothSkin' as const, label: 'Mịn da & Giảm nhiễu hạt', max: 100 },
-                  ].map((s) => (
-                    <div key={s.key} className="space-y-0.5">
-                      <div className="flex items-center justify-between text-[11px]">
-                        <span className="font-semibold text-slate-700">{s.label}</span>
-                        <span className="font-mono font-bold text-slate-900 tabular-nums">
-                          {draftParams[s.key]}%
-                        </span>
-                      </div>
-                      <input
-                        type="range"
-                        min={0}
-                        max={s.max}
-                        value={draftParams[s.key]}
-                        onChange={(e) => updateSlider(s.key, Number(e.target.value))}
-                        className="w-full h-1.5 bg-slate-200 rounded-lg appearance-none cursor-pointer accent-indigo-600"
-                      />
-                    </div>
-                  ))}
-
-                  <div className="pt-1 flex flex-wrap items-center justify-between gap-1.5 border-t border-slate-200/80">
-                    <span className="text-[11px] font-semibold text-slate-700">
-                      Phân giải đầu ra:
-                    </span>
-                    <div className="flex flex-wrap items-center gap-1">
-                      {[
-                        { val: 0, label: 'Gốc' },
-                        { val: 1600, label: '1600px' },
-                        { val: 1800, label: '1800px' },
-                        { val: 2048, label: '2K' },
-                      ].map((opt) => (
-                        <button
-                          key={opt.val}
-                          type="button"
-                          onClick={() => updateSlider('upscaleMinLongSide', opt.val)}
-                          className={`px-1.5 py-0.5 rounded text-[10px] font-bold border cursor-pointer ${
-                            draftParams.upscaleMinLongSide === opt.val
-                              ? 'bg-slate-900 text-white border-slate-900'
-                              : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-100'
-                          }`}
-                        >
-                          {opt.label}
-                        </button>
-                      ))}
-                    </div>
+                <div className="pt-1 flex flex-wrap items-center justify-between gap-1.5 border-t border-slate-200/80">
+                  <span className="text-[11px] font-semibold text-slate-700">
+                    Phân giải đầu ra:
+                  </span>
+                  <div className="flex flex-wrap items-center gap-1">
+                    {[
+                      { val: 0, label: 'Gốc' },
+                      { val: 1600, label: '1600px' },
+                      { val: 1800, label: '1800px' },
+                      { val: 2048, label: '2K' },
+                    ].map((opt) => (
+                      <button
+                        key={opt.val}
+                        type="button"
+                        onClick={() => updateSlider('upscaleMinLongSide', opt.val)}
+                        className={`px-1.5 py-0.5 rounded text-[10px] font-bold border cursor-pointer ${
+                          draftParams.upscaleMinLongSide === opt.val
+                            ? 'bg-slate-900 text-white border-slate-900'
+                            : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-100'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
                   </div>
                 </div>
-              )}
+              </div>
             </div>
 
             {/* Bottom Actions */}
@@ -716,17 +610,13 @@ export const ImageEnhanceModal: React.FC<ImageEnhanceModalProps> = ({
                   <>
                     <RefreshCw className="w-3.5 h-3.5 animate-spin" />
                     <span>
-                      {batchProgressLabel || `Đang phục chế toàn bộ ${photos.length} ảnh...`}
+                      {batchProgressLabel || `Đang làm nét toàn bộ ${photos.length} ảnh...`}
                     </span>
                   </>
                 ) : (
                   <>
                     <Sparkles className="w-3.5 h-3.5" />
-                    <span>
-                      {isDraftAi
-                        ? `AI Phục Chế TẤT CẢ ${photos.length} ảnh trước khi ghép`
-                        : `Làm nét Studio TẤT CẢ ${photos.length} ảnh trước khi ghép`}
-                    </span>
+                    <span>Làm nét & Đẹp TẤT CẢ {photos.length} ảnh trước khi ghép</span>
                   </>
                 )}
               </button>

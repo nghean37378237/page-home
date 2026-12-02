@@ -21,9 +21,8 @@ import {
   ENHANCE_PRESETS,
   EnhanceParams,
   EnhancePresetId,
-  enhanceOrRestoreImage,
+  enhanceImageSource,
   getPresetParams,
-  isAiEnhancePreset,
 } from '../utils/imageEnhancer';
 import {
   SaveImageConfirmModal,
@@ -672,20 +671,20 @@ export function ImageStudioTab({
     try {
       const saved = localStorage.getItem('celeb24h_enhance_preset_v1') as EnhancePresetId | null;
       if (
-        saved === 'ai_restore_pro' ||
-        saved === 'ai_restore_fast' ||
+        saved === 'net_cang_hd' ||
         saved === 'studio_beauty' ||
-        saved === 'rescue_blur'
+        saved === 'rescue_blur' ||
+        saved === 'original_sharp'
       ) {
         return saved;
       }
     } catch {
       // ignore storage errors
     }
-    return 'ai_restore_pro';
+    return 'net_cang_hd';
   });
   const [customEnhanceParams, setCustomEnhanceParams] = useState<EnhanceParams>(() =>
-    getPresetParams('ai_restore_pro')
+    getPresetParams('net_cang_hd')
   );
   // Maps enhanced dataUrl -> untouched original src (never double-sharpen, enables instant 1-click revert)
   const [enhancedOriginalsMap, setEnhancedOriginalsMap] = useState<Record<string, string>>({});
@@ -1238,23 +1237,15 @@ export function ImageStudioTab({
       let finalPhotos = extractedPhotosRaw;
       if (autoEnhanceOnUpload && extractedPhotosRaw.length > 0) {
         const activeParams = getPresetParams(enhancePresetId, customEnhanceParams);
-        const isAiMode = isAiEnhancePreset(enhancePresetId);
         setIsEnhancingBatch(true);
-        setEnhanceProgressLabel(
-          isAiMode
-            ? `AI phục chế 0/${extractedPhotosRaw.length}...`
-            : `Đang làm nét 0/${extractedPhotosRaw.length}...`
-        );
+        setEnhanceProgressLabel(`Đang làm nét 0/${extractedPhotosRaw.length}...`);
         try {
           const { enhancedList, newOriginals } = await runEnhanceOnPhotoList(
             extractedPhotosRaw,
-            enhancePresetId,
             activeParams,
             {},
             (done, total) => {
-              setEnhanceProgressLabel(
-                isAiMode ? `AI phục chế ${done}/${total}...` : `Đang làm nét ${done}/${total}...`
-              );
+              setEnhanceProgressLabel(`Đang làm nét ${done}/${total}...`);
             }
           );
           finalPhotos = enhancedList;
@@ -1388,10 +1379,9 @@ export function ImageStudioTab({
     setSlotTransforms({});
   };
 
-  // --- HELPER: PHỤC CHẾ AI & LÀM ĐẸP DANH SÁCH ẢNH TRƯỚC KHI GHÉP ---
+  // --- HELPER: LÀM NÉT QUANG HỌC & LÀM ĐẸP DANH SÁCH ẢNH (GIỮ NGUYÊN 100% ẢNH GỐC) ---
   const runEnhanceOnPhotoList = async (
     photosToProcess: string[],
-    presetId: EnhancePresetId,
     paramsToUse: EnhanceParams,
     existingOriginals: Record<string, string> = {},
     onProgress?: (done: number, total: number) => void
@@ -1406,43 +1396,34 @@ export function ImageStudioTab({
     const urlReplacements: Record<string, string> = {};
     const enhancedList = [...photosToProcess];
     let successCount = 0;
-    let completedCount = 0;
     let lastError: string | undefined;
 
-    const concurrency = isAiEnhancePreset(presetId) ? 2 : 3;
-    for (let i = 0; i < photosToProcess.length; i += concurrency) {
-      const batchIndices: number[] = [];
-      for (let offset = 0; offset < concurrency; offset++) {
-        if (i + offset < photosToProcess.length) batchIndices.push(i + offset);
+    for (let idx = 0; idx < photosToProcess.length; idx++) {
+      const curUrl = photosToProcess[idx];
+      if (!curUrl) continue;
+      const origUrl = existingOriginals[curUrl] || curUrl;
+      // Nhường main thread ngắn để UI mượt mà và cập nhật tiến độ
+      await new Promise((resolve) => window.setTimeout(resolve, 0));
+      try {
+        const res = await enhanceImageSource(origUrl, paramsToUse);
+        enhancedList[idx] = res.enhancedDataUrl;
+        newOriginals[res.enhancedDataUrl] = origUrl;
+        urlReplacements[curUrl] = res.enhancedDataUrl;
+        successCount++;
+      } catch (err) {
+        lastError =
+          err instanceof Error
+            ? err.message
+            : 'Không thể xử lý làm nét ảnh này.';
+      } finally {
+        onProgress?.(idx + 1, photosToProcess.length);
       }
-      await Promise.all(
-        batchIndices.map(async (idx) => {
-          const curUrl = photosToProcess[idx];
-          if (!curUrl) return;
-          const origUrl = existingOriginals[curUrl] || curUrl;
-          try {
-            const res = await enhanceOrRestoreImage(origUrl, presetId, paramsToUse);
-            enhancedList[idx] = res.enhancedDataUrl;
-            newOriginals[res.enhancedDataUrl] = origUrl;
-            urlReplacements[curUrl] = res.enhancedDataUrl;
-            successCount++;
-          } catch (err) {
-            lastError =
-              err instanceof Error
-                ? err.message
-                : 'Không thể xử lý phục chế/làm nét ảnh này.';
-          } finally {
-            completedCount++;
-            onProgress?.(completedCount, photosToProcess.length);
-          }
-        })
-      );
     }
 
     return { enhancedList, newOriginals, urlReplacements, successCount, lastError };
   };
 
-  // Phục chế AI / Làm nét toàn bộ ảnh hiện có trong Kho / Ảnh nguồn (từ ảnh gốc để không bị nét chồng nét)
+  // Làm nét & Đẹp toàn bộ ảnh hiện có trong Kho / Ảnh nguồn (từ ảnh gốc để không bị nét chồng nét)
   const handleEnhanceAllUploadedPhotos = async (
     presetOverride?: EnhancePresetId,
     paramsOverride?: EnhanceParams
@@ -1450,36 +1431,22 @@ export function ImageStudioTab({
     if (uploadedPhotos.length === 0 || isEnhancingBatch) return;
     const targetPresetId = presetOverride || enhancePresetId;
     const targetParams = paramsOverride || getPresetParams(targetPresetId, customEnhanceParams);
-    const isAiMode = isAiEnhancePreset(targetPresetId);
 
     if (presetOverride) setEnhancePresetId(presetOverride);
     if (paramsOverride) setCustomEnhanceParams(paramsOverride);
 
     setIsEnhancingBatch(true);
-    setEnhanceProgressLabel(
-      isAiMode
-        ? `AI phục chế 0/${uploadedPhotos.length}...`
-        : `Đang làm nét 0/${uploadedPhotos.length}...`
-    );
-    setExportNotice(
-      isAiMode
-        ? `Đang dùng AI phục chế ảnh gốc chuẩn 2K/HD cho ${uploadedPhotos.length} ảnh...`
-        : `Đang làm nét Studio & tối ưu màu cho ${uploadedPhotos.length} ảnh...`
-    );
+    setEnhanceProgressLabel(`Đang làm nét 0/${uploadedPhotos.length}...`);
+    setExportNotice(`Đang làm nét HD & tối ưu sáng trong cho ${uploadedPhotos.length} ảnh (giữ nguyên ảnh gốc)...`);
     try {
       const snapshotPhotos = [...uploadedPhotos];
       const { enhancedList, newOriginals, urlReplacements, successCount, lastError } =
         await runEnhanceOnPhotoList(
           snapshotPhotos,
-          targetPresetId,
           targetParams,
           enhancedOriginalsMap,
           (done, total) => {
-            const label = isAiMode
-              ? `AI phục chế ${done}/${total}...`
-              : `Đang làm nét ${done}/${total}...`;
-            setEnhanceProgressLabel(label);
-            setExportNotice(label);
+            setEnhanceProgressLabel(`Đang làm nét ${done}/${total}...`);
           }
         );
 
@@ -1498,23 +1465,21 @@ export function ImageStudioTab({
           return next;
         });
         setExportNotice(
-          isAiMode
-            ? `Đã AI phục chế ảnh gốc ${successCount}/${snapshotPhotos.length} ảnh sắc nét, giữ nguyên khuôn mặt!`
-            : `Đã làm nét & làm đẹp ${successCount}/${snapshotPhotos.length} ảnh chuẩn HD trước khi ghép!`
+          `Đã làm nét căng & làm đẹp ${successCount}/${snapshotPhotos.length} ảnh chuẩn HD (giữ nguyên 100% ảnh gốc)!`
         );
       } else {
         setExportNotice(
-          lastError || 'Không thể xử lý phục chế/làm nét cho các ảnh này (lỗi đọc dữ liệu ảnh).'
+          lastError || 'Không thể xử lý làm nét cho các ảnh này (lỗi đọc dữ liệu ảnh).'
         );
       }
-      setTimeout(() => setExportNotice(null), 4500);
+      setTimeout(() => setExportNotice(null), 4000);
     } finally {
       setIsEnhancingBatch(false);
       setEnhanceProgressLabel('');
     }
   };
 
-  // Phục chế AI / Làm nét 1 ảnh riêng lẻ trong Ảnh nguồn
+  // Làm nét 1 ảnh riêng lẻ trong Ảnh nguồn
   const handleEnhanceSinglePhotoByIndex = async (
     photoIndex: number,
     presetOverride?: EnhancePresetId,
@@ -1525,14 +1490,11 @@ export function ImageStudioTab({
     const origUrl = enhancedOriginalsMap[curUrl] || curUrl;
     const targetPresetId = presetOverride || enhancePresetId;
     const targetParams = paramsOverride || getPresetParams(targetPresetId, customEnhanceParams);
-    const isAiMode = isAiEnhancePreset(targetPresetId);
 
     setIsEnhancingBatch(true);
-    setEnhanceProgressLabel(
-      isAiMode ? `AI phục chế ảnh #${photoIndex + 1}...` : `Đang làm nét #${photoIndex + 1}...`
-    );
+    setEnhanceProgressLabel(`Đang làm nét #${photoIndex + 1}...`);
     try {
-      const res = await enhanceOrRestoreImage(origUrl, targetPresetId, targetParams);
+      const res = await enhanceImageSource(origUrl, targetParams);
       setEnhancedOriginalsMap((prev) => ({ ...prev, [res.enhancedDataUrl]: origUrl }));
       setUploadedPhotos((prev) =>
         prev.map((p, idx) => (idx === photoIndex ? res.enhancedDataUrl : p))
@@ -1545,19 +1507,15 @@ export function ImageStudioTab({
         });
         return next;
       });
-      setExportNotice(
-        isAiMode
-          ? `Đã AI phục chế ảnh #${photoIndex + 1} (${res.outputWidth}×${res.outputHeight})!`
-          : `Đã làm nét HD ảnh #${photoIndex + 1} (${res.outputWidth}×${res.outputHeight})!`
-      );
-      setTimeout(() => setExportNotice(null), 3500);
+      setExportNotice(`Đã làm nét căng ảnh #${photoIndex + 1} (${res.outputWidth}×${res.outputHeight})!`);
+      setTimeout(() => setExportNotice(null), 3200);
     } catch (err) {
       setExportNotice(
         err instanceof Error
           ? err.message
-          : `Không thể phục chế/làm nét ảnh #${photoIndex + 1}.`
+          : `Không thể làm nét ảnh #${photoIndex + 1}.`
       );
-      setTimeout(() => setExportNotice(null), 4500);
+      setTimeout(() => setExportNotice(null), 3500);
     } finally {
       setIsEnhancingBatch(false);
       setEnhanceProgressLabel('');
@@ -1627,16 +1585,9 @@ export function ImageStudioTab({
               let finalResult = rawResult;
               let pasteError: string | null = null;
               if (autoEnhanceOnUpload) {
-                const isAiMode = isAiEnhancePreset(enhancePresetId);
-                setExportNotice(
-                  isAiMode
-                    ? 'Đang AI phục chế ảnh vừa dán từ Clipboard...'
-                    : 'Đang làm nét ảnh vừa dán từ Clipboard...'
-                );
                 try {
-                  const res = await enhanceOrRestoreImage(
+                  const res = await enhanceImageSource(
                     rawResult,
-                    enhancePresetId,
                     getPresetParams(enhancePresetId, customEnhanceParams)
                   );
                   finalResult = res.enhancedDataUrl;
@@ -1656,9 +1607,7 @@ export function ImageStudioTab({
                 pasteError
                   ? `Đã dán ảnh gốc (${pasteError})`
                   : autoEnhanceOnUpload
-                    ? isAiEnhancePreset(enhancePresetId)
-                      ? 'Đã dán & AI phục chế ảnh sắc nét từ Clipboard!'
-                      : 'Đã dán & tự động làm nét HD ảnh từ Clipboard!'
+                    ? 'Đã dán & tự động làm nét HD ảnh từ Clipboard (giữ nguyên ảnh gốc)!'
                     : 'Đã dán ảnh từ Clipboard thành công!'
               );
               setTimeout(() => setExportNotice(null), 3500);
@@ -1721,31 +1670,17 @@ export function ImageStudioTab({
         if (loaded === totalFiles) {
           let finalPhotos = rawPhotos;
           if (autoEnhanceOnUpload && rawPhotos.length > 0) {
-            const isAiMode = isAiEnhancePreset(enhancePresetId);
             setIsEnhancingBatch(true);
-            setEnhanceProgressLabel(
-              isAiMode
-                ? `AI phục chế 0/${rawPhotos.length}...`
-                : `Đang làm nét 0/${rawPhotos.length}...`
-            );
-            setExportNotice(
-              isAiMode
-                ? `Đang dùng AI phục chế ảnh gốc cho ${rawPhotos.length} ảnh mới tải lên...`
-                : `Đang tự động làm nét HD & tối ưu ${rawPhotos.length} ảnh trước khi ghép...`
-            );
+            setEnhanceProgressLabel(`Đang làm nét 0/${rawPhotos.length}...`);
+            setExportNotice(`Đang tự động làm nét HD & tối ưu ${rawPhotos.length} ảnh trước khi ghép...`);
             try {
               const activeParams = getPresetParams(enhancePresetId, customEnhanceParams);
               const { enhancedList, newOriginals } = await runEnhanceOnPhotoList(
                 rawPhotos,
-                enhancePresetId,
                 activeParams,
                 {},
                 (done, total) => {
-                  const label = isAiMode
-                    ? `AI phục chế ${done}/${total}...`
-                    : `Đang làm nét ${done}/${total}...`;
-                  setEnhanceProgressLabel(label);
-                  setExportNotice(label);
+                  setEnhanceProgressLabel(`Đang làm nét ${done}/${total}...`);
                 }
               );
               finalPhotos = enhancedList;
@@ -4151,15 +4086,11 @@ export function ImageStudioTab({
                         disabled={isEnhancingBatch}
                         onClick={() => void handleEnhanceAllUploadedPhotos()}
                         className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-800 border border-indigo-200 text-[11px] font-bold cursor-pointer transition-colors disabled:opacity-50"
-                        title="Phục chế ảnh gốc bằng AI / Làm nét HD & tối ưu màu cho toàn bộ ảnh trong kho trước khi ghép"
+                        title="Làm nét quang học HD & tối ưu ánh sáng/độ trong (giữ nguyên 100% ảnh gốc) cho toàn bộ ảnh trong kho trước khi ghép"
                       >
                         <Sparkles className={`w-3 h-3 text-indigo-600 ${isEnhancingBatch ? 'animate-spin' : ''}`} />
                         <span>
-                          {isEnhancingBatch
-                            ? enhanceProgressLabel || 'Đang phục chế...'
-                            : isAiEnhancePreset(enhancePresetId)
-                              ? 'AI Phục chế 2K'
-                              : 'Làm nét HD'}
+                          {isEnhancingBatch ? enhanceProgressLabel || 'Đang làm nét...' : 'Làm nét HD'}
                         </span>
                       </button>
                     )}
@@ -6088,41 +6019,29 @@ export function ImageStudioTab({
                           });
                         };
                         if (autoEnhanceOnUpload) {
-                          const isAiMode = isAiEnhancePreset(enhancePresetId);
                           setIsEnhancingBatch(true);
-                          setEnhanceProgressLabel(
-                            isAiMode
-                              ? `AI phục chế 0/${SAMPLE_STUDIO_IMAGES.length}...`
-                              : `Đang làm nét 0/${SAMPLE_STUDIO_IMAGES.length}...`
-                          );
+                          setEnhanceProgressLabel(`Đang làm nét 0/${SAMPLE_STUDIO_IMAGES.length}...`);
                           try {
                             const activeParams = getPresetParams(enhancePresetId, customEnhanceParams);
                             const { enhancedList, newOriginals, successCount, lastError } =
                               await runEnhanceOnPhotoList(
                                 SAMPLE_STUDIO_IMAGES,
-                                enhancePresetId,
                                 activeParams,
                                 {},
                                 (done, total) => {
-                                  setEnhanceProgressLabel(
-                                    isAiMode
-                                      ? `AI phục chế ${done}/${total}...`
-                                      : `Đang làm nét ${done}/${total}...`
-                                  );
+                                  setEnhanceProgressLabel(`Đang làm nét ${done}/${total}...`);
                                 }
                               );
                             setEnhancedOriginalsMap((prev) => ({ ...prev, ...newOriginals }));
                             applySamples(enhancedList);
                             if (successCount > 0) {
                               setExportNotice(
-                                isAiMode
-                                  ? `Đã nạp & AI phục chế ${successCount}/${SAMPLE_STUDIO_IMAGES.length} ảnh mẫu chuẩn HD!`
-                                  : `Đã nạp & làm nét ${successCount}/${SAMPLE_STUDIO_IMAGES.length} ảnh mẫu!`
+                                `Đã nạp & làm nét HD ${successCount}/${SAMPLE_STUDIO_IMAGES.length} ảnh mẫu (giữ nguyên ảnh gốc)!`
                               );
                               setTimeout(() => setExportNotice(null), 3500);
                             } else if (lastError) {
                               setExportNotice(lastError);
-                              setTimeout(() => setExportNotice(null), 4500);
+                              setTimeout(() => setExportNotice(null), 4000);
                             }
                           } finally {
                             setIsEnhancingBatch(false);
@@ -6166,12 +6085,11 @@ export function ImageStudioTab({
                   </div>
                 </div>
 
-                {/* THANH CHẾ ĐỘ PHỤC CHẾ AI & LÀM NÉT ẢNH TRƯỚC KHI GHÉP */}
+                {/* THANH CHẾ ĐỘ LÀM NÉT QUANG HỌC & LÀM ĐẸP ẢNH GỐC TRƯỚC KHI GHÉP */}
                 {(() => {
                   const enhancedCount = uploadedPhotos.filter((p) =>
                     Boolean(enhancedOriginalsMap[p])
                   ).length;
-                  const isAiSelected = isAiEnhancePreset(enhancePresetId);
                   return (
                     <div className="flex flex-wrap items-center justify-between gap-1.5 px-2.5 py-1.5 rounded-xl bg-slate-50 border border-slate-200/90">
                       <div className="flex flex-wrap items-center gap-1.5">
@@ -6185,18 +6103,17 @@ export function ImageStudioTab({
                               ? 'bg-emerald-600 text-white border-emerald-700'
                               : 'bg-white text-slate-600 border-slate-300 hover:bg-slate-100'
                           }`}
-                          title="Khi bật, mọi ảnh mới tải lên từ máy hoặc từ link web sẽ tự động được phục chế/làm nét theo chế độ đang chọn trước khi đưa vào khung ghép"
+                          title="Khi bật, mọi ảnh mới tải lên từ máy hoặc từ link web sẽ tự động được làm nét HD và làm đẹp tự nhiên (giữ nguyên 100% ảnh gốc) trước khi đưa vào khung ghép"
                         >
                           <Sparkles className="w-3 h-3" />
                           <span>
-                            Tự phục chế: {autoEnhanceOnUpload ? 'BẬT' : 'TẮT'}
+                            Tự làm nét: {autoEnhanceOnUpload ? 'BẬT' : 'TẮT'}
                           </span>
                         </button>
 
                         <div className="inline-flex items-center bg-white p-0.5 rounded-lg border border-slate-200">
                           {ENHANCE_PRESETS.map((presetOpt) => {
                             const isSelected = enhancePresetId === presetOpt.id;
-                            const isAiOpt = presetOpt.engine === 'ai';
                             return (
                               <button
                                 key={presetOpt.id}
@@ -6204,10 +6121,7 @@ export function ImageStudioTab({
                                 disabled={isEnhancingBatch}
                                 onClick={() => {
                                   setEnhancePresetId(presetOpt.id);
-                                  // Với chế độ Studio tại máy (<120ms), áp dụng ngay nếu kho ảnh đã sẵn sàng.
-                                  // Với chế độ AI Phục Chế, chọn chế độ trước để người dùng chủ động bấm "AI Phục Chế" hoặc "So sánh & Tinh chỉnh".
                                   if (
-                                    !isAiOpt &&
                                     uploadedPhotos.length > 0 &&
                                     (autoEnhanceOnUpload || enhancedCount > 0)
                                   ) {
@@ -6217,7 +6131,7 @@ export function ImageStudioTab({
                                 title={presetOpt.description}
                                 className={`px-2 py-0.5 rounded-md text-[10.5px] font-bold transition-colors cursor-pointer whitespace-nowrap disabled:opacity-60 ${
                                   isSelected
-                                    ? isAiOpt
+                                    ? presetOpt.id === 'net_cang_hd'
                                       ? 'bg-rose-600 text-white'
                                       : 'bg-slate-900 text-white'
                                     : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
@@ -6238,39 +6152,23 @@ export function ImageStudioTab({
                               id="btn-enhance-all-photos"
                               disabled={isEnhancingBatch}
                               onClick={() => void handleEnhanceAllUploadedPhotos()}
-                              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[10.5px] font-extrabold disabled:opacity-60 text-white cursor-pointer transition-colors whitespace-nowrap tabular-nums ${
-                                isAiSelected
-                                  ? 'bg-rose-600 hover:bg-rose-700'
-                                  : 'bg-indigo-600 hover:bg-indigo-700'
-                              }`}
-                              title={
-                                isAiSelected
-                                  ? 'Dùng AI phục chế ảnh gốc sắc nét chuẩn 2K/HD, tái tạo mắt, tóc, da tự nhiên và giữ nguyên khuôn mặt cho toàn bộ ảnh nguồn'
-                                  : 'Chạy làm nét Studio & cân chỉnh ánh sáng, màu sắc ngay lập tức cho toàn bộ ảnh nguồn'
-                              }
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[10.5px] font-extrabold bg-rose-600 hover:bg-rose-700 disabled:opacity-60 text-white cursor-pointer transition-colors whitespace-nowrap tabular-nums"
+                              title="Làm nét quang học HD, khử mờ, cân sáng trong trẻo và giữ nguyên 100% ảnh gốc cho toàn bộ ảnh nguồn"
                             >
                               {isEnhancingBatch ? (
                                 <>
                                   <RefreshCw className="w-3 h-3 animate-spin" />
-                                  <span>{enhanceProgressLabel || 'Đang phục chế...'}</span>
+                                  <span>{enhanceProgressLabel || 'Đang làm nét...'}</span>
                                 </>
                               ) : enhancedCount === uploadedPhotos.length && enhancedCount > 0 ? (
                                 <>
                                   <Check className="w-3 h-3" />
-                                  <span>
-                                    {isAiSelected
-                                      ? `AI Phục Chế lại (${enhancedCount}/${uploadedPhotos.length})`
-                                      : `Đã nét HD (${enhancedCount}/${uploadedPhotos.length})`}
-                                  </span>
+                                  <span>Đã nét HD ({enhancedCount}/{uploadedPhotos.length})</span>
                                 </>
                               ) : (
                                 <>
                                   <Sparkles className="w-3 h-3" />
-                                  <span>
-                                    {isAiSelected
-                                      ? `AI Phục Chế (${uploadedPhotos.length} ảnh)`
-                                      : `Làm nét Studio (${uploadedPhotos.length} ảnh)`}
-                                  </span>
+                                  <span>Làm nét & Đẹp ({uploadedPhotos.length} ảnh)</span>
                                 </>
                               )}
                             </button>
@@ -6280,7 +6178,7 @@ export function ImageStudioTab({
                               id="btn-open-enhance-compare"
                               onClick={() => setEnhanceModalIndex(0)}
                               className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[10.5px] font-bold bg-white hover:bg-slate-100 text-slate-700 border border-slate-300 cursor-pointer transition-colors whitespace-nowrap"
-                              title="Mở bảng so sánh Trước / Sau (zoom 1x–3x) để xem kết quả AI phục chế ảnh gốc và tinh chỉnh chi tiết"
+                              title="Mở bảng so sánh Trước / Sau (zoom 1x–3x) để xem độ nét và tinh chỉnh trực tiếp"
                             >
                               <Eye className="w-3 h-3 text-rose-600" />
                               <span>So sánh & Tinh chỉnh</span>
@@ -8998,12 +8896,8 @@ export function ImageStudioTab({
               return next;
             });
           }
-          setExportNotice(
-            isAiEnhancePreset(nextPresetId)
-              ? `Đã áp dụng AI phục chế ảnh gốc cho ảnh #${photoIdx + 1}!`
-              : `Đã áp dụng làm nét Studio cho ảnh #${photoIdx + 1}!`
-          );
-          setTimeout(() => setExportNotice(null), 3500);
+          setExportNotice(`Đã áp dụng làm nét HD cho ảnh #${photoIdx + 1} (giữ nguyên ảnh gốc)!`);
+          setTimeout(() => setExportNotice(null), 3200);
         }}
         onApplyAll={async (nextPresetId, nextParams) => {
           await handleEnhanceAllUploadedPhotos(nextPresetId, nextParams);
