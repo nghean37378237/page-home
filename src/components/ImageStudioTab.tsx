@@ -121,26 +121,41 @@ type CircleQuickSnapPos =
   | 'bottom_center'
   | 'center';
 
-// Danh sách toàn bộ các mẫu khung 3 ảnh cho bài viết (không gồm Story 9:16)
+// Danh sách toàn bộ các mẫu khung 3 ảnh cho bài viết (KHÔNG dùng khung tròn, không gồm Story 9:16)
 const POST_3_PHOTO_PRESETS: CollagePreset[] = COLLAGE_PRESETS.filter(
-  (p) => p.photoCount === 3 && !p.id.startsWith('story-fb')
+  (p) => p.photoCount === 3 && !p.id.startsWith('story-fb') && !p.hasCircleAccent
 );
 
-// Hàng 1: 10 mẫu khung 3 ảnh đa dạng bố cục cho bài viết (Kích thước ưu tiên mặc định: 3:4)
+// Danh sách toàn bộ các mẫu Story FB 9:16 (KHÔNG dùng khung tròn)
+const STORY_NO_CIRCLE_PRESETS: CollagePreset[] = COLLAGE_PRESETS.filter(
+  (p) => p.id.startsWith('story-fb') && !p.hasCircleAccent
+);
+
+// Hàng 1: 10 mẫu khung 3 ảnh đa dạng bố cục cho bài viết — KHÔNG hình tròn (Kích thước ưu tiên mặc định: 3:4)
 const AUTO_MULTI_FRAME_IDS: {
   presetId: string;
   ratioId: string;
   badge: string;
 }[] = [
   {
-    presetId: '3-circle-split-h-right',
+    presetId: '3-right-hero-60-40',
     ratioId: '3:4',
-    badge: '2 Hàng Ngang + Ảnh Tròn Phải',
+    badge: '2 Xếp Trái 42% + 1 Lớn Phải 58%',
   },
   {
-    presetId: '3-circle-split-v',
+    presetId: '3-left-hero-60-40',
     ratioId: '3:4',
-    badge: '2 Cột Đôi + Ảnh Tròn Tâm',
+    badge: '1 Lớn Trái 58% + 2 Xếp Phải 42%',
+  },
+  {
+    presetId: '3-left-big',
+    ratioId: '3:4',
+    badge: '1 Lớn Trái 50% + 2 Xếp Phải',
+  },
+  {
+    presetId: '3-right-big',
+    ratioId: '3:4',
+    badge: '2 Xếp Trái + 1 Lớn Phải 50%',
   },
   {
     presetId: '3-top-big',
@@ -153,24 +168,14 @@ const AUTO_MULTI_FRAME_IDS: {
     badge: '2 Ô Trên + 1 Banner Dưới',
   },
   {
-    presetId: '3-left-big',
+    presetId: '3-top-tall-62-38',
     ratioId: '3:4',
-    badge: '1 Lớn Trái + 2 Xếp Phải',
+    badge: '1 Ảnh Cao Trên 62% + 2 Ô Dưới',
   },
   {
-    presetId: '3-right-big',
+    presetId: '3-columns',
     ratioId: '3:4',
-    badge: '2 Xếp Trái + 1 Lớn Phải',
-  },
-  {
-    presetId: '3-circle-asym',
-    ratioId: '3:4',
-    badge: '2 Ảnh Lệch + Ảnh Tròn Giao Điểm',
-  },
-  {
-    presetId: '3-circle-bottom-right-split',
-    ratioId: '3:4',
-    badge: '2 Cột Đôi + Ảnh Tròn Góc Dưới',
+    badge: '3 Cột Dọc Đều Nhau',
   },
   {
     presetId: '3-editorial-split-bottom-title',
@@ -184,7 +189,7 @@ const AUTO_MULTI_FRAME_IDS: {
   },
 ];
 
-// Hàng 2: 5 mẫu ảnh Story (Kích thước mặc định: 9:16)
+// Hàng 2: 5 mẫu ảnh Story (Kích thước mặc định: 9:16, không hình tròn)
 const AUTO_STORY_FRAME_IDS: {
   presetId: string;
   ratioId: string;
@@ -211,9 +216,9 @@ const AUTO_STORY_FRAME_IDS: {
     badge: 'Story FB: Swipe Up 2 Ảnh',
   },
   {
-    presetId: 'story-fb-circle-signature',
+    presetId: 'story-fb-trio-portrait',
     ratioId: '9:16',
-    badge: 'Story FB: Khung Dọc + Tròn',
+    badge: 'Story FB: 3 Tầng Ảnh Đều 9:16',
   },
 ];
 
@@ -408,16 +413,16 @@ export function ImageStudioTab({
   const [extractedRawUrls, setExtractedRawUrls] = useState<string[]>([]);
   const [extractedArticleBodyText, setExtractedArticleBodyText] = useState<string>('');
 
-  // --- HÀNG 1: 10 MẪU KHUNG 3 ẢNH ĐA DẠNG CHO BÀI VIẾT (ƯU TIÊN MẶC ĐỊNH 3:4) ---
-  const favStorageKey = `celeb24h_fav10_post_3photo_v5_${currentUser?.id || currentUser?.name || 'default'}`;
+  // --- HÀNG 1: 10 MẪU KHUNG 3 ẢNH ĐA DẠNG CHO BÀI VIẾT (KHÔNG HÌNH TRÒN, ƯU TIÊN 3:4) ---
+  const favStorageKey = `celeb24h_fav10_post_3photo_nocircle_v6_${currentUser?.id || currentUser?.name || 'default'}`;
   const [favoritePresetIds, setFavoritePresetIds] = useState<string[]>(() => {
     const defaultIds = AUTO_MULTI_FRAME_IDS.map((item) => item.presetId);
     try {
-      const savedV5 = localStorage.getItem(favStorageKey);
-      if (savedV5) {
-        const parsed = JSON.parse(savedV5);
+      const savedV6 = localStorage.getItem(favStorageKey);
+      if (savedV6) {
+        const parsed = JSON.parse(savedV6);
         if (Array.isArray(parsed) && parsed.length > 0) {
-          // Chỉ giữ lại đúng các khung 3 ảnh (loại bỏ khung khác) và đảm bảo đủ 10 khung khác nhau
+          // Chỉ giữ lại đúng các khung 3 ảnh không hình tròn và đảm bảo đủ 10 khung khác nhau
           const validUnique = Array.from(
             new Set(
               parsed.filter((id: string) => POST_3_PHOTO_PRESETS.some((p) => p.id === id))
@@ -436,39 +441,25 @@ export function ImageStudioTab({
     return defaultIds;
   });
 
-  // --- HÀNG 2: 5 MẪU ẢNH STORY (MẶC ĐỊNH 9:16) ---
-  const storyStorageKey = `celeb24h_fav5_story_v3_${currentUser?.id || currentUser?.name || 'default'}`;
+  // --- HÀNG 2: 5 MẪU ẢNH STORY (MẶC ĐỊNH 9:16, KHÔNG HÌNH TRÒN) ---
+  const storyStorageKey = `celeb24h_fav5_story_nocircle_v4_${currentUser?.id || currentUser?.name || 'default'}`;
   const [favoriteStoryPresetIds, setFavoriteStoryPresetIds] = useState<string[]>(() => {
+    const defaultStoryIds = AUTO_STORY_FRAME_IDS.map((item) => item.presetId);
     try {
-      const savedV3 = localStorage.getItem(storyStorageKey);
-      if (savedV3) {
-        const parsed = JSON.parse(savedV3);
+      const savedV4 = localStorage.getItem(storyStorageKey);
+      if (savedV4) {
+        const parsed = JSON.parse(savedV4);
         if (Array.isArray(parsed) && parsed.length > 0) {
           const valid = parsed.filter((id: string) =>
-            COLLAGE_PRESETS.some((p) => p.id === id)
+            STORY_NO_CIRCLE_PRESETS.some((p) => p.id === id)
           );
           if (valid.length === 5) return valid;
-        }
-      }
-      const legacyKey = `celeb24h_fav4_story_v2_${currentUser?.id || currentUser?.name || 'default'}`;
-      const savedV2 = localStorage.getItem(legacyKey);
-      if (savedV2) {
-        const parsed = JSON.parse(savedV2);
-        if (Array.isArray(parsed) && parsed.length === 4) {
-          const valid = parsed.filter((id: string) =>
-            COLLAGE_PRESETS.some((p) => p.id === id)
-          );
-          if (valid.length === 4) {
-            return valid.includes('story-fb-before-after-white-tag')
-              ? [...valid, 'story-fb-trio-portrait'].slice(0, 5)
-              : [valid[0], 'story-fb-before-after-white-tag', ...valid.slice(1)].slice(0, 5);
-          }
         }
       }
     } catch {
       // ignore storage errors
     }
-    return AUTO_STORY_FRAME_IDS.map((item) => item.presetId);
+    return defaultStoryIds;
   });
 
   const [showFavoriteManager, setShowFavoriteManager] = useState<boolean>(false);
@@ -567,7 +558,7 @@ export function ImageStudioTab({
 
   // --- STUDIO STATE ---
   const [uploadedPhotos, setUploadedPhotos] = useState<string[]>(SAMPLE_STUDIO_IMAGES);
-  const [selectedPresetId, setSelectedPresetId] = useState<string>('3-circle-split-h-right');
+  const [selectedPresetId, setSelectedPresetId] = useState<string>('3-right-hero-60-40');
   const [selectedRatioId, setSelectedRatioId] = useState<string>('3:4');
   const [categoryFilter, setCategoryFilter] = useState<string>('favorites');
 
@@ -751,7 +742,7 @@ export function ImageStudioTab({
     pageName: '',
     assignedStaff: availableStaffNames[0] || currentUser.name,
     deadline: '',
-    presetId: '2-circle-bottom-right',
+    presetId: '3-right-hero-60-40',
     aspectRatio: '3:4',
     referenceNote: '',
     sampleImages: '' as string,
@@ -866,27 +857,28 @@ export function ImageStudioTab({
             : 'story-fb-before-after-classic';
         chosenRatioId = '9:16';
       } else if (
-        lower.includes('tròn') ||
-        lower.includes('pip') ||
+        lower.includes('tạp chí') ||
+        lower.includes('chữ') ||
         selectedQuickRequirement === 'circle_pip'
       ) {
-        chosenPresetId = lower.includes('cột') || lower.includes('tâm')
-          ? '3-circle-split-v'
-          : '3-circle-split-h-right';
+        chosenPresetId = lower.includes('trên')
+          ? '3-editorial-top-big-bottom-title'
+          : '3-editorial-split-bottom-title';
         chosenRatioId = lower.includes('vuông') || lower.includes('1:1') ? '1:1' : '3:4';
       } else if (lower.includes('3 ảnh') || selectedQuickRequirement === '3_photos') {
-        chosenPresetId = lower.includes('tròn')
-          ? '3-circle-split-h-right'
-          : lower.includes('dọc') || lower.includes('cột')
-          ? '3-left-big'
-          : '3-top-big';
+        chosenPresetId =
+          lower.includes('trái')
+            ? '3-left-hero-60-40'
+            : lower.includes('cột')
+            ? '3-columns'
+            : '3-right-hero-60-40';
         chosenRatioId = '3:4';
       } else if (selectedQuickRequirement === 'feed_vertical') {
-        chosenPresetId = '3-top-big';
+        chosenPresetId = '3-right-hero-60-40';
         chosenRatioId = '4:5';
       } else {
-        // Ưu tiên mặc định khung 3 ảnh chuẩn 3:4
-        chosenPresetId = count >= 1 ? '3-circle-split-h-right' : '3-top-big';
+        // Ưu tiên mặc định khung 3 ảnh chuẩn 3:4 (không hình tròn)
+        chosenPresetId = count >= 1 ? '3-right-hero-60-40' : '3-top-big';
         chosenRatioId = '3:4';
       }
 
@@ -2076,20 +2068,19 @@ export function ImageStudioTab({
     }
   };
 
-  // Filtered preset list by category (ưu tiên khung 3 ảnh cho bài viết)
+  // Filtered preset list by category (chỉ khung 3 ảnh không hình tròn + Story FB không hình tròn)
   const filteredPresets = useMemo(() => {
     if (categoryFilter === 'favorites') {
       return favoritePresetIds
         .map((id) => POST_3_PHOTO_PRESETS.find((p) => p.id === id))
         .filter((p): p is CollagePreset => Boolean(p));
     }
-    if (categoryFilter === 'story') return COLLAGE_PRESETS.filter((p) => p.id.startsWith('story-fb'));
+    if (categoryFilter === 'story') return STORY_NO_CIRCLE_PRESETS;
     if (categoryFilter === '3-photo') return POST_3_PHOTO_PRESETS;
-    if (categoryFilter === 'circle') return POST_3_PHOTO_PRESETS.filter((p) => p.hasCircleAccent);
     return POST_3_PHOTO_PRESETS;
   }, [categoryFilter, favoritePresetIds]);
 
-  // HÀNG 1: Danh sách 10 mẫu khung 3 ảnh đa dạng cho bài viết (Kích thước ưu tiên mặc định: 3:4)
+  // HÀNG 1: Danh sách 10 mẫu khung 3 ảnh đa dạng cho bài viết (KHÔNG hình tròn, mặc định 3:4)
   const multiFrameVariations = useMemo(() => {
     const ratio34 = COLLAGE_RATIOS.find((r) => r.id === '3:4') || COLLAGE_RATIOS[3];
     const ratio45 = COLLAGE_RATIOS.find((r) => r.id === '4:5') || COLLAGE_RATIOS[1];
@@ -2123,8 +2114,9 @@ export function ImageStudioTab({
     }
 
     if (selectedQuickRequirement === 'circle_pip') {
-      const circle3Presets = POST_3_PHOTO_PRESETS.filter((p) => p.hasCircleAccent).slice(0, 10);
-      baseList = circle3Presets.map((preset, idx) => ({
+      const editorial3Presets = POST_3_PHOTO_PRESETS.filter((p) => Boolean(p.bottomOverlay?.enabled));
+      const list = editorial3Presets.length > 0 ? editorial3Presets : POST_3_PHOTO_PRESETS.slice(0, 10);
+      baseList = list.map((preset, idx) => ({
         slotIdx: idx,
         presetId: preset.id,
         ratioId: '3:4',
@@ -3857,7 +3849,7 @@ export function ImageStudioTab({
                 </span>
                 {[
                   { id: 'all_frames', label: `⭐ 10 Khung 3 Ảnh Đa Dạng (${favoritePresetIds.length}/10)` },
-                  { id: 'circle_pip', label: '⭕ 3 Ảnh + Khung Tròn (PiP)' },
+                  { id: 'circle_pip', label: '📰 3 Ảnh Tạp Chí + Chữ' },
                   { id: 'story_fb', label: '📱 Story FB 9:16 Viral' },
                   { id: 'feed_vertical', label: '📐 3 Ảnh Feed Dọc 4:5' },
                 ].map((reqItem) => {
@@ -3873,13 +3865,13 @@ export function ImageStudioTab({
                           setSelectedPresetId(favoritePresetIds[0]);
                           setSelectedRatioId('3:4');
                         } else if (reqItem.id === 'circle_pip') {
-                          setSelectedPresetId('3-circle-split-h-right');
+                          setSelectedPresetId('3-editorial-split-bottom-title');
                           setSelectedRatioId('3:4');
                         } else if (reqItem.id === 'story_fb') {
                           setSelectedPresetId('story-fb-before-after-classic');
                           setSelectedRatioId('9:16');
                         } else if (reqItem.id === 'feed_vertical') {
-                          setSelectedPresetId(favoritePresetIds[0] || '3-top-big');
+                          setSelectedPresetId(favoritePresetIds[0] || '3-right-hero-60-40');
                           setSelectedRatioId('4:5');
                         }
                       }}
@@ -4712,7 +4704,7 @@ export function ImageStudioTab({
                                 onChange={(e) => handleReplaceStorySlot(idx, e.target.value)}
                                 className="w-full text-[11px] font-bold text-slate-800 bg-transparent focus:outline-none cursor-pointer truncate"
                               >
-                                {COLLAGE_PRESETS.map((p) => (
+                                {STORY_NO_CIRCLE_PRESETS.map((p) => (
                                   <option key={p.id} value={p.id}>
                                     {p.name} ({p.photoCount} ảnh)
                                   </option>
@@ -4726,65 +4718,67 @@ export function ImageStudioTab({
                   </div>
                 )}
 
-                {/* THANH ĐIỀU KHIỂN NHANH VỊ TRÍ & KÍCH THƯỚC ẢNH TRÒN (PIP) CHO TOÀN BỘ KHUNG */}
-                <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl bg-rose-50/90 border border-rose-200/80">
-                  <div className="flex items-center gap-1.5 text-[11px] font-bold text-rose-950">
-                    <Move className="w-3.5 h-3.5 text-rose-600 shrink-0" />
-                    <span>
-                      Di chuyển Ảnh Tròn (tránh che mặt ảnh sau):{' '}
-                      <span className="font-normal text-rose-800">
-                        Kéo trực tiếp hình tròn bằng chuột trên từng khung hoặc bấm nhảy góc nhanh:
+                {/* Chỉ hiện thanh di chuyển ảnh tròn nếu có mẫu dùng khung tròn */}
+                {multiFrameVariations.some((m) => m.preset.hasCircleAccent) && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl bg-rose-50/90 border border-rose-200/80">
+                    <div className="flex items-center gap-1.5 text-[11px] font-bold text-rose-950">
+                      <Move className="w-3.5 h-3.5 text-rose-600 shrink-0" />
+                      <span>
+                        Di chuyển Ảnh Tròn (tránh che mặt ảnh sau):{' '}
+                        <span className="font-normal text-rose-800">
+                          Kéo trực tiếp hình tròn bằng chuột trên từng khung hoặc bấm nhảy góc nhanh:
+                        </span>
                       </span>
-                    </span>
-                  </div>
-                  <div className="flex flex-wrap items-center gap-1">
-                    {(
-                      [
-                        { id: 'top_left', label: '↖ Góc Trái Trên' },
-                        { id: 'top_right', label: '↗ Góc Phải Trên' },
-                        { id: 'bottom_left', label: '↙ Góc Trái Dưới' },
-                        { id: 'bottom_right', label: '↘ Góc Phải Dưới' },
-                        { id: 'bottom_center', label: '⬇ Giữa Dưới' },
-                        { id: 'center', label: '⏺ Giữa' },
-                      ] as const
-                    ).map((btn) => (
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1">
+                      {(
+                        [
+                          { id: 'top_left', label: '↖ Góc Trái Trên' },
+                          { id: 'top_right', label: '↗ Góc Phải Trên' },
+                          { id: 'bottom_left', label: '↙ Góc Trái Dưới' },
+                          { id: 'bottom_right', label: '↘ Góc Phải Dưới' },
+                          { id: 'bottom_center', label: '⬇ Giữa Dưới' },
+                          { id: 'center', label: '⏺ Giữa' },
+                        ] as const
+                      ).map((btn) => (
+                        <button
+                          key={btn.id}
+                          type="button"
+                          onClick={() => handleApplyGlobalCircleSnap(btn.id)}
+                          className="px-2 py-0.5 rounded-md bg-white hover:bg-rose-600 hover:text-white text-slate-700 border border-rose-200 text-[10px] font-bold transition-colors cursor-pointer shadow-2xs"
+                          title={`Đưa tất cả ảnh tròn về ${btn.label}`}
+                        >
+                          {btn.label}
+                        </button>
+                      ))}
+                      <span className="text-rose-300 mx-0.5">|</span>
                       <button
-                        key={btn.id}
                         type="button"
-                        onClick={() => handleApplyGlobalCircleSnap(btn.id)}
-                        className="px-2 py-0.5 rounded-md bg-white hover:bg-rose-600 hover:text-white text-slate-700 border border-rose-200 text-[10px] font-bold transition-colors cursor-pointer shadow-2xs"
-                        title={`Đưa tất cả ảnh tròn về ${btn.label}`}
+                        onClick={() => handleApplyGlobalCircleSnap('smaller')}
+                        className="px-2 py-0.5 rounded-md bg-white hover:bg-slate-800 hover:text-white text-slate-700 border border-slate-300 text-[10px] font-bold cursor-pointer"
+                        title="Thu nhỏ kích thước vòng tròn để đỡ che ảnh nền"
                       >
-                        {btn.label}
+                        Thu nhỏ (-)
                       </button>
-                    ))}
-                    <span className="text-rose-300 mx-0.5">|</span>
-                    <button
-                      type="button"
-                      onClick={() => handleApplyGlobalCircleSnap('smaller')}
-                      className="px-2 py-0.5 rounded-md bg-white hover:bg-slate-800 hover:text-white text-slate-700 border border-slate-300 text-[10px] font-bold cursor-pointer"
-                      title="Thu nhỏ kích thước vòng tròn để đỡ che ảnh nền"
-                    >
-                      Thu nhỏ (-)
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleApplyGlobalCircleSnap('larger')}
-                      className="px-2 py-0.5 rounded-md bg-white hover:bg-slate-800 hover:text-white text-slate-700 border border-slate-300 text-[10px] font-bold cursor-pointer"
-                      title="Phóng to kích thước vòng tròn"
-                    >
-                      To hơn (+)
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleApplyGlobalCircleSnap('reset')}
-                      className="px-2 py-0.5 rounded-md bg-slate-100 hover:bg-slate-200 text-slate-600 border border-slate-200 text-[10px] font-bold cursor-pointer"
-                      title="Khôi phục vị trí & kích thước vòng tròn mặc định"
-                    >
-                      ↺ Mặc định
-                    </button>
+                      <button
+                        type="button"
+                        onClick={() => handleApplyGlobalCircleSnap('larger')}
+                        className="px-2 py-0.5 rounded-md bg-white hover:bg-slate-800 hover:text-white text-slate-700 border border-slate-300 text-[10px] font-bold cursor-pointer"
+                        title="Phóng to kích thước vòng tròn"
+                      >
+                        To hơn (+)
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleApplyGlobalCircleSnap('reset')}
+                        className="px-2 py-0.5 rounded-md bg-slate-100 hover:bg-slate-200 text-slate-600 border border-slate-200 text-[10px] font-bold cursor-pointer"
+                        title="Khôi phục vị trí & kích thước vòng tròn mặc định"
+                      >
+                        ↺ Mặc định
+                      </button>
+                    </div>
                   </div>
-                </div>
+                )}
 
                 {/* ========================================================= */}
                 {/* HÀNG 1: 10 MẪU KHUNG 3 ẢNH ĐA DẠNG CHO BÀI VIẾT (3:4)     */}
@@ -5452,7 +5446,7 @@ export function ImageStudioTab({
                                 title="Đổi mẫu Story 9:16 cho ô này"
                                 className="flex-1 min-w-0 text-[10px] font-extrabold text-slate-800 bg-slate-50 hover:bg-indigo-50 border border-slate-200 rounded px-1 py-0.5 cursor-pointer truncate"
                               >
-                                {COLLAGE_PRESETS.map((p) => (
+                                {STORY_NO_CIRCLE_PRESETS.map((p) => (
                                   <option key={p.id} value={p.id}>
                                     {p.name}
                                   </option>
@@ -6241,7 +6235,7 @@ export function ImageStudioTab({
                   <div className="flex items-center space-x-2">
                     <span className="text-xs font-bold text-slate-800 uppercase tracking-wider flex items-center gap-1.5">
                       <LayoutGrid className="w-3.5 h-3.5 text-rose-600" />
-                      Mẫu bố cục ({filteredPresets.length}/{categoryFilter === 'story' ? COLLAGE_PRESETS.filter((p) => p.id.startsWith('story-fb')).length : POST_3_PHOTO_PRESETS.length} mẫu)
+                      Mẫu bố cục ({filteredPresets.length}/{categoryFilter === 'story' ? STORY_NO_CIRCLE_PRESETS.length : POST_3_PHOTO_PRESETS.length} mẫu)
                     </span>
                     <span className="text-xs font-bold text-rose-700 bg-rose-50 px-2 py-0.5 rounded-full border border-rose-200">
                       {activePreset.name}
@@ -6253,8 +6247,7 @@ export function ImageStudioTab({
                     {[
                       { id: 'favorites', label: `⭐ 10 Khung 3 Ảnh (${favoritePresetIds.length}/10)` },
                       { id: '3-photo', label: `Tất cả Khung 3 Ảnh (${POST_3_PHOTO_PRESETS.length})` },
-                      { id: 'circle', label: 'Khung Tròn' },
-                      { id: 'story', label: 'Story FB' },
+                      { id: 'story', label: `Story FB (${STORY_NO_CIRCLE_PRESETS.length})` },
                     ].map((cat) => (
                       <button
                         key={cat.id}
@@ -8358,7 +8351,7 @@ export function ImageStudioTab({
                   pageName: allPageNames[0] || '',
                   assignedStaff: availableStaffNames[0] || currentUser.name,
                   deadline: 'Hôm nay',
-                  presetId: '2-circle-bottom-right',
+                  presetId: '3-right-hero-60-40',
                   aspectRatio: '3:4',
                   referenceNote: '',
                   sampleImages: '',
@@ -8518,7 +8511,7 @@ export function ImageStudioTab({
                                     pageName: task.pageName || '',
                                     assignedStaff: task.assignedStaff,
                                     deadline: task.deadline || '',
-                                    presetId: task.presetId || '2-circle-bottom-right',
+                                    presetId: task.presetId || '3-right-hero-60-40',
                                     aspectRatio: task.aspectRatio || '3:4',
                                     referenceNote: task.referenceNote || '',
                                     sampleImages: (task.sampleImages || []).join('\n'),
@@ -8736,14 +8729,14 @@ export function ImageStudioTab({
                     onChange={(e) => setTaskForm({ ...taskForm, presetId: e.target.value })}
                     className="w-full px-2 py-2 border border-slate-300 rounded-xl focus:ring-2 focus:ring-rose-500 font-medium bg-white"
                   >
-                    <option value="2-circle-bottom-right">1 Nền + 1 Tròn góc</option>
-                    <option value="3-circle-split-h-right">2 Ngang + 1 Tròn phải</option>
+                    <option value="3-right-hero-60-40">2 Xếp Trái 42% + 1 Lớn Phải 58%</option>
+                    <option value="3-left-hero-60-40">1 Lớn Trái 58% + 2 Xếp Phải 42%</option>
+                    <option value="3-top-big">1 Banner trên + 2 Dưới</option>
+                    <option value="3-bottom-big">2 Ô trên + 1 Banner dưới</option>
+                    <option value="3-editorial-split-bottom-title">3 Ảnh Tạp Chí + Chữ Dưới</option>
                     <option value="story-fb-before-after-classic">Story FB (Before/After)</option>
                     <option value="story-fb-before-after-white-tag">Story FB (Before/After Nền Trắng)</option>
                     <option value="story-fb-headline-now-then">Story FB (Báo chí Viral)</option>
-                    <option value="4-grid-2x2">Lưới 4 ô (2x2 Classic)</option>
-                    <option value="2-split-v">2 Cột đôi song song</option>
-                    <option value="3-top-big">1 Banner trên + 2 Dưới</option>
                   </select>
                 </div>
 

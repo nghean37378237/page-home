@@ -1719,5 +1719,164 @@
         "borderColor": "#FFFFFF"
       }
     ]
+  },
+  {
+    "id": "3-right-hero-60-40",
+    "name": "2 Xếp Trái 42% + 1 Lớn Phải 58%",
+    "photoCount": 3,
+    "category": "grid",
+    "recommendedRatio": "3:4",
+    "slots": [
+      {
+        "id": 0,
+        "x": 0,
+        "y": 0,
+        "width": 42,
+        "height": 50
+      },
+      {
+        "id": 1,
+        "x": 0,
+        "y": 50,
+        "width": 42,
+        "height": 50
+      },
+      {
+        "id": 2,
+        "x": 42,
+        "y": 0,
+        "width": 58,
+        "height": 100
+      }
+    ]
+  },
+  {
+    "id": "3-left-hero-60-40",
+    "name": "1 Lớn Trái 58% + 2 Xếp Phải 42%",
+    "photoCount": 3,
+    "category": "grid",
+    "recommendedRatio": "3:4",
+    "slots": [
+      {
+        "id": 0,
+        "x": 0,
+        "y": 0,
+        "width": 58,
+        "height": 100
+      },
+      {
+        "id": 1,
+        "x": 58,
+        "y": 0,
+        "width": 42,
+        "height": 50
+      },
+      {
+        "id": 2,
+        "x": 58,
+        "y": 50,
+        "width": 42,
+        "height": 50
+      }
+    ]
+  },
+  {
+    "id": "3-top-tall-62-38",
+    "name": "1 Ảnh Cao Trên 62% + 2 Ô Dưới 38%",
+    "photoCount": 3,
+    "category": "grid",
+    "recommendedRatio": "3:4",
+    "slots": [
+      {
+        "id": 0,
+        "x": 0,
+        "y": 0,
+        "width": 100,
+        "height": 62
+      },
+      {
+        "id": 1,
+        "x": 0,
+        "y": 62,
+        "width": 50,
+        "height": 38
+      },
+      {
+        "id": 2,
+        "x": 50,
+        "y": 62,
+        "width": 50,
+        "height": 38
+      }
+    ]
+  },
+  {
+    "id": "3-editorial-left-big-bottom-title",
+    "name": "3 Ảnh Tạp Chí (1 Lớn Trái + 2 Phải) + Chữ Dưới",
+    "photoCount": 3,
+    "category": "creative",
+    "recommendedRatio": "3:4",
+    "bottomOverlay": {
+      "enabled": true,
+      "gradientHeightPercent": 44,
+      "defaultTitle": "From Hollywood's Golden Comedy Era to Back in Action — Cameron Diaz Never Lost Her Star Power",
+      "defaultHighlight": "Cameron Diaz",
+      "highlightColor": "#F5C451",
+      "accentLineColor": "#E5B84B",
+      "showAccentLines": true
+    },
+    "slots": [
+      {
+        "id": 0,
+        "x": 0,
+        "y": 0,
+        "width": 52,
+        "height": 100
+      },
+      {
+        "id": 1,
+        "x": 52,
+        "y": 0,
+        "width": 48,
+        "height": 46
+      },
+      {
+        "id": 2,
+        "x": 52,
+        "y": 46,
+        "width": 48,
+        "height": 54
+      }
+    ]
+  },
+  {
+    "id": "3-asym-top-2-1-bottom",
+    "name": "2 Ảnh Lệch Trên (62/38) + 1 Banner Dưới",
+    "photoCount": 3,
+    "category": "creative",
+    "recommendedRatio": "3:4",
+    "slots": [
+      {
+        "id": 0,
+        "x": 0,
+        "y": 0,
+        "width": 62,
+        "height": 48
+      },
+      {
+        "id": 1,
+        "x": 62,
+        "y": 0,
+        "width": 38,
+        "height": 48
+      },
+      {
+        "id": 2,
+        "x": 0,
+        "y": 48,
+        "width": 100,
+        "height": 52
+      }
+    ]
   }
 ]
