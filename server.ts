@@ -373,7 +373,7 @@ async function startServer() {
             .filter(Boolean)
         );
 
-        const requestedLimit = Number(body.limit) || 6;
+        const requestedLimit = Math.min(20, Math.max(1, Number(body.limit) || 6));
         const neededCount = forceExternalSearch
           ? requestedLimit
           : Math.max(1, requestedLimit);
@@ -653,9 +653,10 @@ async function startServer() {
         const excludeKeys = new Set<string>(
           existingImgs.map((im: any) => String(im?.url || '').split('?')[0].toLowerCase()).filter(Boolean)
         );
+        const safeLimit = Math.min(20, Math.max(1, Number(body.limit) || 6));
         const images = await searchExternalRelatedImages(
           ctxProfile?.combinedSearchQuery || query,
-          Number(body.limit) || 6,
+          safeLimit,
           excludeKeys,
           ctxProfile
         );
@@ -666,6 +667,7 @@ async function startServer() {
             alt: im.alt || title,
             isFeatured: false,
             isExternal: true,
+            source: im.source,
           })),
         });
         return;

@@ -466,36 +466,6 @@
     ]
   },
   {
-    "id": "3-columns",
-    "name": "3 Cột Dọc Đều Nhau",
-    "photoCount": 3,
-    "category": "classic",
-    "recommendedRatio": "1:1",
-    "slots": [
-      {
-        "id": 0,
-        "x": 0,
-        "y": 0,
-        "width": 33.333,
-        "height": 100
-      },
-      {
-        "id": 1,
-        "x": 33.333,
-        "y": 0,
-        "width": 33.334,
-        "height": 100
-      },
-      {
-        "id": 2,
-        "x": 66.667,
-        "y": 0,
-        "width": 33.333,
-        "height": 100
-      }
-    ]
-  },
-  {
     "id": "3-rows",
     "name": "3 Tầng Ngang Đều Nhau",
     "photoCount": 3,

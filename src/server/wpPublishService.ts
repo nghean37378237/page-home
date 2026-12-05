@@ -1,4 +1,14 @@
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
+import {
+  buildPinterestSearchQueries,
+  getCanonicalImageDedupKey,
+  isPinterestImageUrl,
+  isSafeExternalImageUrl,
+  prioritizePinterestResults,
+  searchDuckDuckGoImages,
+  searchPinterestDirect,
+  upgradePinterestImageUrl,
+} from './pinterestImageSearch';
 
 const DEFAULT_WP_SITE = process.env.WP_STATS_SITE_URL || 'https://celeb24h.com';
 const DEFAULT_WP_USER = process.env.WP_STATS_USERNAME || 'adgoole';
@@ -1944,6 +1954,7 @@ export interface ScrapedArticleImage {
   alt: string;
   isFeatured?: boolean;
   isExternal?: boolean;
+  source?: 'pinterest' | 'web';
 }
 
 const SCRAPER_USER_AGENT =
@@ -3503,95 +3514,165 @@ export async function searchExternalRelatedImages(
   };
 
   const targetPoolSize = Math.max(limit * 3, 18);
-  // Batch 1: Quét trang 1 theo từng cụm 3 query song song
-  for (let i = 0; i < uniqueQueries.length; i += 3) {
-    if (scoredCandidates.length >= targetPoolSize) break;
-    await Promise.all(uniqueQueries.slice(i, i + 3).map((q) => runBingQuery(q, 1)));
+
+  // =========================================================================
+  // ƯU TIÊN SỐ 1: TÌM ẢNH TRỰC TIẾP TRÊN PINTEREST.COM (i.pinimg.com)
+  // =========================================================================
+  const canonicalExcludeSet = new Set<string>();
+  for (const ex of excludeKeys) {
+    if (!ex) continue;
+    canonicalExcludeSet.add(ex.toLowerCase());
+    canonicalExcludeSet.add(getCanonicalImageDedupKey(ex));
   }
 
-  // Batch 2: Nếu kết quả vẫn thiếu (VD: người dùng bấm "+ Tìm thêm" nhiều lần và trang 1 đã nằm trong excludeKeys), tự động sang trang 2 & 3
-  if (scoredCandidates.length < limit) {
-    const page2Offset = excludeKeys.size >= 16 ? 61 : 31;
-    await Promise.all(uniqueQueries.slice(0, 4).map((q) => runBingQuery(q, page2Offset)));
-  }
-  if (scoredCandidates.length < limit && excludeKeys.size >= 10) {
-    await Promise.all(uniqueQueries.slice(0, 3).map((q) => runBingQuery(q, 91)));
-  }
+  const pinterestQueries = buildPinterestSearchQueries({
+    primaryPerson,
+    secondaryPerson,
+    projectOrMovie,
+    characterOrRole,
+    outfitKeywords,
+    eventKeywords,
+    explicitQuery: cleanQuery,
+  });
 
-  scoredCandidates.sort((a, b) => b.score - a.score);
+  const pinterestScored: (ScrapedArticleImage & { score: number; purl: string })[] = [];
+  const pinterestSeen = new Set<string>(canonicalExcludeSet);
 
-  // Mở rộng bộ ảnh CÙNG SỰ KIỆN / CÙNG BUỔI CHỤP từ trang gallery đứng đầu (CelebMafia, HawtCelebs, JustJared, Barnorama...)
-  const topCandidate = scoredCandidates[0];
-  if (topCandidate && topCandidate.purl && scoredCandidates.length < limit * 2) {
-    const stemMatch = topCandidate.url.match(
-      /^(https?:\/\/[^?]+?[-_])(\d+)(\.(?:jpg|jpeg|png|webp))$/i
-    );
-    try {
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 3500);
-      const galRes = await fetch(topCandidate.purl, {
-        headers: {
-          'User-Agent': SCRAPER_USER_AGENT,
-          'Accept-Language': 'en-US,en;q=0.9',
-        },
-        signal: controller.signal,
-      }).finally(() => clearTimeout(timer));
-
-      if (galRes.ok) {
-        const galHtml = await galRes.text();
-        const rawUrls =
-          galHtml.match(
-            /https?:\/\/[^"'\s<>\\]+\.(?:jpg|jpeg|png|webp)(?:\?[^"'\s<>\\]*)?/gi
-          ) || [];
-        const cleanBaseTitle = topCandidate.alt
-          .replace(/\s*[•|–—-]\s*(CelebMafia|HawtCelebs|Just\s*Jared|Barnorama).*$/i, '')
-          .replace(/\s*\.\.\.$/, '')
-          .trim();
-
-        for (const rawU of rawUrls) {
-          const fullU = normalizeFullResWpUrl(rawU);
-          if (!fullU || isIgnorableImage(fullU)) continue;
-          const nKey = getNormKey(fullU);
-          if (seen.has(nKey)) continue;
-
-          const isSameNumberedStem =
-            stemMatch &&
-            fullU.toLowerCase().startsWith(stemMatch[1].toLowerCase()) &&
-            new RegExp(
-              `^${stemMatch[1].replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\d+\\.(jpg|jpeg|png|webp)$`,
-              'i'
-            ).test(fullU);
-
-          const lowerU = fullU.toLowerCase();
-          const hasAllPTokensInFile =
-            !stemMatch && pTokens.length > 0 && pTokens.every((tk) => lowerU.includes(tk));
-          const hasOutfitOrEventInFile =
-            !stemMatch &&
-            [...evTokens, ...outfitTokens].some((tk) => tk.length >= 4 && lowerU.includes(tk));
-
-          if (isSameNumberedStem || (hasAllPTokensInFile && hasOutfitOrEventInFile)) {
-            seen.add(nKey);
-            scoredCandidates.push({
-              url: fullU,
-              alt: cleanBaseTitle || topCandidate.alt,
-              isFeatured: false,
-              isExternal: true,
-              score: isSameNumberedStem ? topCandidate.score + 45 : topCandidate.score + 15,
-              purl: topCandidate.purl,
-            });
-          }
-        }
+  const ingestPinterestItems = (
+    items: Awaited<ReturnType<typeof searchPinterestDirect>>
+  ) => {
+    for (const item of items) {
+      const upgradedUrl = upgradePinterestImageUrl(item.url);
+      if (!upgradedUrl || !isSafeExternalImageUrl(upgradedUrl) || isIgnorableImage(upgradedUrl)) {
+        continue;
       }
-    } catch {
-      // ignore gallery expansion timeout
+      const dedupKey = getCanonicalImageDedupKey(upgradedUrl);
+      if (!dedupKey || pinterestSeen.has(dedupKey) || seen.has(getNormKey(upgradedUrl))) {
+        continue;
+      }
+      const hay = `${item.alt} ${item.purl} ${upgradedUrl}`.toLowerCase();
+      if (!isGameArticle && offTopicGameNoiseRe.test(hay)) continue;
+
+      let pinScore = item.score;
+      if (primaryPerson && hay.includes(primaryPerson.toLowerCase())) pinScore += 35;
+      else if (pTokens.length > 0 && pTokens.every((tk) => hay.includes(tk))) pinScore += 22;
+      if (secondaryPerson && hay.includes(secondaryPerson.toLowerCase())) pinScore += 30;
+      if (projTokens.length > 0 && projTokens.some((tk) => hay.includes(tk))) pinScore += 20;
+      for (const ot of outfitTokens) {
+        if (hasWordToken(hay, ot)) pinScore += colorTokenSet.has(ot) ? 28 : 16;
+      }
+      for (const et of evTokens) {
+        if (hasWordToken(hay, et)) pinScore += 14;
+      }
+
+      pinterestSeen.add(dedupKey);
+      seen.add(getNormKey(upgradedUrl));
+      pinterestScored.push({
+        url: upgradedUrl,
+        alt: item.alt || `${primaryPerson}${projectOrMovie ? ` - ${projectOrMovie}` : ''}`.trim(),
+        isFeatured: false,
+        isExternal: true,
+        source: 'pinterest',
+        score: pinScore,
+        purl: item.purl,
+      });
+    }
+  };
+
+  // Bước 1A: Quét trực tiếp từ pinterest.com BaseSearchResource (trả về ảnh /originals/ & /736x/ siêu nét)
+  const pinMaxPages = excludeKeys.size >= 8 ? 2 : 1;
+  const directPinBatches = await Promise.all(
+    pinterestQueries.slice(0, 2).map((q) =>
+      searchPinterestDirect(q, {
+        pageSize: 25,
+        maxPages: pinMaxPages,
+        excludeKeys: canonicalExcludeSet,
+      })
+    )
+  );
+  for (const batch of directPinBatches) {
+    ingestPinterestItems(batch);
+  }
+
+  // Bước 1B: Nếu bấm "+ Tìm thêm" nhiều lần hoặc kết quả Pinterest trực tiếp chưa đủ, quét thêm qua site:pinterest.com
+  if (pinterestScored.length < limit) {
+    const extraPinQueries =
+      pinterestQueries.length > 2 ? pinterestQueries.slice(2, 4) : pinterestQueries.slice(0, 2);
+    const ddgPinBatches = await Promise.all(
+      extraPinQueries.map((q) =>
+        searchDuckDuckGoImages(q, {
+          pinterestOnly: true,
+          maxResults: Math.max(16, limit * 2),
+          excludeKeys: canonicalExcludeSet,
+        })
+      )
+    );
+    for (const batch of ddgPinBatches) {
+      ingestPinterestItems(batch);
     }
   }
 
-  scoredCandidates.sort((a, b) => b.score - a.score);
+  // Bước 1C: Nếu vẫn thiếu do người dùng đã xem hết trang đầu của truy vấn chính, thử truy vấn dự phòng trên Pinterest
+  if (pinterestScored.length < limit && pinterestQueries.length > 2) {
+    const moreDirect = await searchPinterestDirect(pinterestQueries[2], {
+      pageSize: 25,
+      maxPages: 2,
+      excludeKeys: canonicalExcludeSet,
+    });
+    ingestPinterestItems(moreDirect);
+  }
 
-  return scoredCandidates
-    .slice(0, limit)
-    .map(({ score: _s, purl: _p, ...rest }) => rest);
+  // =========================================================================
+  // ƯU TIÊN SỐ 2 (DỰ PHÒNG): CHỈ TÌM THÊM NGUỒN WEB KHÁC KHI PINTEREST CHƯA ĐỦ SỐ LƯỢNG
+  // =========================================================================
+  if (pinterestScored.length < limit) {
+    const ddgWebFallback = await searchDuckDuckGoImages(
+      uniqueQueries[0] || pinterestQueries[0] || primaryPerson,
+      {
+        pinterestOnly: false,
+        maxResults: Math.max(12, limit * 2),
+        excludeKeys: canonicalExcludeSet,
+      }
+    );
+    for (const item of ddgWebFallback) {
+      if (!isSafeExternalImageUrl(item.url) || isIgnorableImage(item.url)) continue;
+      const nKey = getNormKey(item.url);
+      const dKey = getCanonicalImageDedupKey(item.url);
+      if (seen.has(nKey) || pinterestSeen.has(dKey)) continue;
+      seen.add(nKey);
+      pinterestSeen.add(dKey);
+      scoredCandidates.push({
+        url: item.url,
+        alt: item.alt || `${primaryPerson}${projectOrMovie ? ` - ${projectOrMovie}` : ''}`.trim(),
+        isFeatured: false,
+        isExternal: true,
+        source: isPinterestImageUrl(item.url) || isPinterestImageUrl(item.purl) ? 'pinterest' : 'web',
+        score: item.score,
+        purl: item.purl,
+      });
+    }
+
+    if (pinterestScored.length + scoredCandidates.length < limit) {
+      for (let i = 0; i < Math.min(uniqueQueries.length, 3); i += 3) {
+        if (pinterestScored.length + scoredCandidates.length >= targetPoolSize) break;
+        await Promise.all(uniqueQueries.slice(i, i + 3).map((q) => runBingQuery(q, 1)));
+      }
+    }
+  }
+
+  const combinedCandidates = [
+    ...pinterestScored,
+    ...scoredCandidates.map((item) => ({
+      ...item,
+      source:
+        item.source ||
+        (isPinterestImageUrl(item.url) || isPinterestImageUrl(item.purl) ? 'pinterest' : 'web'),
+    })),
+  ];
+
+  const prioritized = prioritizePinterestResults(combinedCandidates, limit, canonicalExcludeSet);
+
+  return prioritized.map(({ score: _s, purl: _p, ...rest }) => rest);
 }
 
 /**
@@ -3857,50 +3938,72 @@ export async function searchImagesByReferenceFace(params: {
     };
   }
 
-  // Fallback nếu ảnh mẫu không phải người nổi tiếng định danh được: tìm bằng truy vấn mô tả gương mặt/ngoại hình trực quan
+  // Fallback nếu ảnh mẫu không phải người nổi tiếng định danh được: ưu tiên tìm trên Pinterest trước
   const descriptiveQueries = visualSearchQueries.slice(0, 3);
-  const fallbackImages: ScrapedArticleImage[] = [];
-  const seenUrls = new Set<string>(excludeKeys);
-  const stockBlockRe =
-    /gettyimages\.|alamy\.|shutterstock\.|istockphoto\.|dreamstime\.|depositphotos\.|123rf\.|pond5\.|pexels\.com|pixabay\.com|unsplash\.com|freepik\.com|vecteezy\.com/i;
+  const fallbackCandidates: (ScrapedArticleImage & { score: number; purl: string })[] = [];
 
   for (const q of descriptiveQueries) {
-    if (fallbackImages.length >= requestedLimit) break;
-    try {
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 4200);
-      const res = await fetch(
-        `https://www.bing.com/images/search?q=${encodeURIComponent(q)}&setmkt=en-US&setlang=en-US&cc=US&first=1`,
-        {
-          headers: {
-            'User-Agent': SCRAPER_USER_AGENT,
-            'Accept-Language': 'en-US,en;q=0.9',
-            Cookie: '_EDGE_S=mkt=en-us; SRCHHPGUSR=SRCHLANG=en&WLS=2',
-          },
-          signal: controller.signal,
-        }
-      ).finally(() => clearTimeout(timer));
-      if (!res.ok) continue;
-      const html = await res.text();
-      for (const m of html.matchAll(/m="(\{[^"]+\})"/g)) {
-        if (fallbackImages.length >= requestedLimit) break;
-        try {
-          const obj = JSON.parse(decodeHtmlEntities(m[1]));
-          const imgUrl = String(obj.murl || '').trim();
-          if (!imgUrl || isIgnorableImage(imgUrl) || stockBlockRe.test(imgUrl)) continue;
-          const k = imgUrl.split('?')[0].toLowerCase();
-          if (seenUrls.has(k)) continue;
-          seenUrls.add(k);
-          fallbackImages.push({
-            url: imgUrl,
-            alt: decodeHtmlEntities(String(obj.t || obj.desc || faceDescription || q)),
-            isFeatured: false,
-            isExternal: true,
-          });
-        } catch {}
+    if (fallbackCandidates.length >= requestedLimit) break;
+    const pinHits = await searchPinterestDirect(q, {
+      pageSize: 20,
+      maxPages: 1,
+      excludeKeys,
+    });
+    for (const hit of pinHits) {
+      fallbackCandidates.push({
+        url: hit.url,
+        alt: hit.alt || faceDescription || q,
+        isFeatured: false,
+        isExternal: true,
+        source: 'pinterest',
+        score: hit.score,
+        purl: hit.purl,
+      });
+    }
+    if (fallbackCandidates.length < requestedLimit) {
+      const ddgPinHits = await searchDuckDuckGoImages(q, {
+        pinterestOnly: true,
+        maxResults: requestedLimit * 2,
+        excludeKeys,
+      });
+      for (const hit of ddgPinHits) {
+        fallbackCandidates.push({
+          url: hit.url,
+          alt: hit.alt || faceDescription || q,
+          isFeatured: false,
+          isExternal: true,
+          source: 'pinterest',
+          score: hit.score,
+          purl: hit.purl,
+        });
       }
-    } catch {}
+    }
   }
+
+  if (fallbackCandidates.length < requestedLimit && descriptiveQueries[0]) {
+    const ddgWebHits = await searchDuckDuckGoImages(descriptiveQueries[0], {
+      pinterestOnly: false,
+      maxResults: requestedLimit * 2,
+      excludeKeys,
+    });
+    for (const hit of ddgWebHits) {
+      fallbackCandidates.push({
+        url: hit.url,
+        alt: hit.alt || faceDescription || descriptiveQueries[0],
+        isFeatured: false,
+        isExternal: true,
+        source: hit.source,
+        score: hit.score,
+        purl: hit.purl,
+      });
+    }
+  }
+
+  const fallbackImages: ScrapedArticleImage[] = prioritizePinterestResults(
+    fallbackCandidates,
+    requestedLimit,
+    excludeKeys
+  ).map(({ score: _s, purl: _p, ...rest }) => rest);
 
   return {
     primaryPerson: '',
@@ -5432,7 +5535,7 @@ export async function tryDiscoverSourceArticleImagesFromText(
       try {
         if (im?.url && /^https?:\/\//i.test(im.url)) {
           const u = new URL(im.url);
-          if (!/pexels\.|pixabay\.|unsplash\.|bing\.|celeb24h\.com/i.test(u.hostname)) {
+          if (!/pexels\.|pixabay\.|unsplash\.|bing\.|pinimg\.|pinterest\.|celeb24h\.com/i.test(u.hostname)) {
             originSet.add(u.origin);
           }
         }

@@ -121,9 +121,27 @@ type CircleQuickSnapPos =
   | 'bottom_center'
   | 'center';
 
-// Danh sách toàn bộ các mẫu khung 3 ảnh cho bài viết (KHÔNG dùng khung tròn, không gồm Story 9:16)
+// Kiểm tra & tự động loại bỏ ảnh mẫu mặc định khi người dùng tải ảnh mới lên kho
+const isDefaultSamplePhoto = (
+  url: string,
+  originalsMap: Record<string, string>
+): boolean => {
+  const orig = originalsMap[url] || url;
+  return SAMPLE_STUDIO_IMAGES.includes(orig);
+};
+
+const stripDefaultSamplePhotos = (
+  photos: string[],
+  originalsMap: Record<string, string>
+): string[] => photos.filter((url) => !isDefaultSamplePhoto(url, originalsMap));
+
+// Danh sách toàn bộ các mẫu khung 3 ảnh cho bài viết (KHÔNG dùng khung tròn, bỏ 3 cột dọc, không gồm Story 9:16)
 const POST_3_PHOTO_PRESETS: CollagePreset[] = COLLAGE_PRESETS.filter(
-  (p) => p.photoCount === 3 && !p.id.startsWith('story-fb') && !p.hasCircleAccent
+  (p) =>
+    p.photoCount === 3 &&
+    !p.id.startsWith('story-fb') &&
+    !p.hasCircleAccent &&
+    p.id !== '3-columns'
 );
 
 // Danh sách toàn bộ các mẫu Story FB 9:16 (KHÔNG dùng khung tròn)
@@ -173,9 +191,9 @@ const AUTO_MULTI_FRAME_IDS: {
     badge: '1 Ảnh Cao Trên 62% + 2 Ô Dưới',
   },
   {
-    presetId: '3-columns',
+    presetId: '3-asym-top-2-1-bottom',
     ratioId: '3:4',
-    badge: '3 Cột Dọc Đều Nhau',
+    badge: '2 Ảnh Lệch Trên (62/38) + 1 Banner Dưới',
   },
   {
     presetId: '3-editorial-split-bottom-title',
@@ -401,9 +419,9 @@ export function ImageStudioTab({
   const [activeSelectedComboIdx, setActiveSelectedComboIdx] = useState<number | null>(null);
   const [exportingPresetId, setExportingPresetId] = useState<string | null>(null);
 
-  // --- HÀNG CHỜ ẢNH TƯƠNG TỰ TỰ ĐỘNG TÌM TỪ BÀI VIẾT ĐỂ CHỌN VÔ KHO TỰ GHÉP ---
+  // --- HÀNG CHỜ ẢNH TƯƠNG TỰ TỰ ĐỘNG TÌM (ƯU TIÊN PINTEREST.COM) ĐỂ CHỌN VÔ KHO TỰ GHÉP ---
   const [pendingSimilarImages, setPendingSimilarImages] = useState<
-    { url: string; alt: string }[]
+    { url: string; alt: string; source?: 'pinterest' | 'web' }[]
   >([]);
   const [rejectedSimilarUrls, setRejectedSimilarUrls] = useState<string[]>([]);
   const [isSearchingSimilar, setIsSearchingSimilar] = useState<boolean>(false);
@@ -413,14 +431,14 @@ export function ImageStudioTab({
   const [extractedRawUrls, setExtractedRawUrls] = useState<string[]>([]);
   const [extractedArticleBodyText, setExtractedArticleBodyText] = useState<string>('');
 
-  // --- HÀNG 1: 10 MẪU KHUNG 3 ẢNH ĐA DẠNG CHO BÀI VIẾT (KHÔNG HÌNH TRÒN, ƯU TIÊN 3:4) ---
-  const favStorageKey = `celeb24h_fav10_post_3photo_nocircle_v6_${currentUser?.id || currentUser?.name || 'default'}`;
+  // --- HÀNG 1: 10 MẪU KHUNG 3 ẢNH ĐA DẠNG CHO BÀI VIẾT (KHÔNG HÌNH TRÒN, KHÔNG 3 CỘT DỌC, ƯU TIÊN 3:4) ---
+  const favStorageKey = `celeb24h_fav10_post_3photo_nocircle_v7_${currentUser?.id || currentUser?.name || 'default'}`;
   const [favoritePresetIds, setFavoritePresetIds] = useState<string[]>(() => {
     const defaultIds = AUTO_MULTI_FRAME_IDS.map((item) => item.presetId);
     try {
-      const savedV6 = localStorage.getItem(favStorageKey);
-      if (savedV6) {
-        const parsed = JSON.parse(savedV6);
+      const savedV7 = localStorage.getItem(favStorageKey);
+      if (savedV7) {
+        const parsed = JSON.parse(savedV7);
         if (Array.isArray(parsed) && parsed.length > 0) {
           // Chỉ giữ lại đúng các khung 3 ảnh không hình tròn và đảm bảo đủ 10 khung khác nhau
           const validUnique = Array.from(
@@ -869,8 +887,8 @@ export function ImageStudioTab({
         chosenPresetId =
           lower.includes('trái')
             ? '3-left-hero-60-40'
-            : lower.includes('cột')
-            ? '3-columns'
+            : lower.includes('dưới') || lower.includes('banner')
+            ? '3-asym-top-2-1-bottom'
             : '3-right-hero-60-40';
         chosenRatioId = '3:4';
       } else if (selectedQuickRequirement === 'feed_vertical') {
@@ -979,7 +997,7 @@ export function ImageStudioTab({
     }
 
     setIsSearchingSimilar(true);
-    setSimilarSearchNotice('⏳ Đang đọc nội dung bài viết & tìm ảnh đúng nhân vật vào hàng chờ...');
+    setSimilarSearchNotice('⏳ Đang ưu tiên tìm ảnh trên Pinterest.com theo nhân vật vào hàng chờ...');
     try {
       const rawOrigUrls = options?.existingRawUrlsOverride ?? extractedRawUrls;
       const replaceQueue = options?.replaceQueue ?? false;
@@ -1045,16 +1063,18 @@ export function ImageStudioTab({
           ].map((u) => u.split('?')[0].toLowerCase())
         );
 
-        const freshItems: { url: string; alt: string }[] = [];
+        const freshItems: { url: string; alt: string; source?: 'pinterest' | 'web' }[] = [];
         for (const item of rawExtList) {
           const url = String(item?.url || '').trim();
           if (!url) continue;
           const key = url.split('?')[0].toLowerCase();
           if (existingKeySet.has(key)) continue;
           existingKeySet.add(key);
+          const isPin = item?.source === 'pinterest' || /pinimg\.com|pinterest\./i.test(url);
           freshItems.push({
             url,
             alt: String(item?.alt || data?.primaryPerson || resolvedTitle || 'Ảnh tương tự'),
+            source: isPin ? 'pinterest' : 'web',
           });
         }
 
@@ -1067,10 +1087,17 @@ export function ImageStudioTab({
           } else {
             setPendingSimilarImages((prev) => [...prev, ...freshItems]);
           }
+          const pinCount = freshItems.filter((it) => it.source === 'pinterest').length;
+          const sourceLabel =
+            pinCount === freshItems.length
+              ? 'từ Pinterest.com'
+              : pinCount > 0
+              ? `(${pinCount} ảnh Pinterest.com)`
+              : '';
           setSimilarSearchNotice(
-            `✅ Đã tìm thấy ${freshItems.length} ảnh tương tự${
-              data.primaryPerson ? ` (${data.primaryPerson})` : ''
-            } vào hàng chờ! Bấm "+ Chọn vô kho" để đưa vào kho tự ghép.`
+            `✅ Đã tìm thấy ${freshItems.length} ảnh tương tự ${sourceLabel}${
+              data.primaryPerson ? ` — ${data.primaryPerson}` : ''
+            } vào hàng chờ! Bấm "+ Vô kho" để đưa vào kho tự ghép.`
           );
         } else {
           setSimilarSearchNotice(
@@ -1095,23 +1122,29 @@ export function ImageStudioTab({
     putAtFront: boolean = false
   ) => {
     setUploadedPhotos((prev) => {
-      const filtered = prev.filter((p) => p !== item.url);
+      const cleanedPrev = stripDefaultSamplePhotos(prev, enhancedOriginalsMap);
+      const removedSamples = cleanedPrev.length < prev.length;
+      const filtered = cleanedPrev.filter((p) => p !== item.url);
       const nextPool = putAtFront ? [item.url, ...filtered] : [...filtered, item.url];
       setSlotAssignments((oldSlots) => {
         const nextSlots = { ...oldSlots };
-        if (putAtFront) {
+        if (putAtFront || removedSamples) {
           activePreset.slots.forEach((slot, idx) => {
             nextSlots[slot.id] = nextPool[idx % Math.max(1, nextPool.length)] || '';
           });
         } else {
           activePreset.slots.forEach((slot, idx) => {
-            if (!nextSlots[slot.id]) {
+            if (!nextSlots[slot.id] || isDefaultSamplePhoto(nextSlots[slot.id], enhancedOriginalsMap)) {
               nextSlots[slot.id] = nextPool[idx % Math.max(1, nextPool.length)] || '';
             }
           });
         }
         return nextSlots;
       });
+      if (removedSamples) {
+        setExcludedPoolIndices([]);
+        setMultiFrameCustomIndices({});
+      }
       return nextPool;
     });
     setPendingSimilarImages((prev) => prev.filter((x) => x.url !== item.url));
@@ -1129,17 +1162,27 @@ export function ImageStudioTab({
     if (pendingSimilarImages.length === 0) return;
     const urlsToAdd = pendingSimilarImages.map((x) => x.url);
     setUploadedPhotos((prev) => {
-      const existing = new Set(prev);
-      const combined = [...prev, ...urlsToAdd.filter((u) => !existing.has(u))];
+      const cleanedPrev = stripDefaultSamplePhotos(prev, enhancedOriginalsMap);
+      const removedSamples = cleanedPrev.length < prev.length;
+      const existing = new Set(cleanedPrev);
+      const combined = [...cleanedPrev, ...urlsToAdd.filter((u) => !existing.has(u))];
       setSlotAssignments((oldSlots) => {
         const nextSlots = { ...oldSlots };
         activePreset.slots.forEach((slot, idx) => {
-          if (!nextSlots[slot.id] && combined[idx]) {
-            nextSlots[slot.id] = combined[idx];
+          if (
+            removedSamples ||
+            !nextSlots[slot.id] ||
+            isDefaultSamplePhoto(nextSlots[slot.id], enhancedOriginalsMap)
+          ) {
+            nextSlots[slot.id] = combined[idx % Math.max(1, combined.length)] || '';
           }
         });
         return nextSlots;
       });
+      if (removedSamples) {
+        setExcludedPoolIndices([]);
+        setMultiFrameCustomIndices({});
+      }
       return combined;
     });
     setPendingSimilarImages([]);
@@ -1551,15 +1594,30 @@ export function ImageStudioTab({
                   pasteError = err instanceof Error ? err.message : null;
                 }
               }
-              setUploadedPhotos((prev) => [finalResult, ...prev]);
-              if (activeSlotId !== null) {
-                setSlotAssignments((prev) => ({ ...prev, [activeSlotId]: finalResult }));
-              }
+              setUploadedPhotos((prev) => {
+                const cleanedPrev = stripDefaultSamplePhotos(prev, enhancedOriginalsMap);
+                const removedSamples = cleanedPrev.length < prev.length;
+                const nextPool = [finalResult, ...cleanedPrev];
+                if (removedSamples) {
+                  setExcludedPoolIndices([]);
+                  setMultiFrameCustomIndices({});
+                  setSlotAssignments(() => {
+                    const nextSlots: Record<number, string> = {};
+                    activePreset.slots.forEach((slot, idx) => {
+                      nextSlots[slot.id] = nextPool[idx % Math.max(1, nextPool.length)] || '';
+                    });
+                    return nextSlots;
+                  });
+                } else if (activeSlotId !== null) {
+                  setSlotAssignments((prevSlots) => ({ ...prevSlots, [activeSlotId]: finalResult }));
+                }
+                return nextPool;
+              });
               setExportNotice(
                 pasteError
                   ? `Đã dán ảnh gốc (${pasteError})`
                   : autoEnhanceOnUpload
-                    ? 'Đã dán & tự động làm nét HD ảnh từ Clipboard (giữ nguyên ảnh gốc)!'
+                    ? 'Đã dán & tự động chỉnh màu tự nhiên, làm nét HD ảnh từ Clipboard!'
                     : 'Đã dán ảnh từ Clipboard thành công!'
               );
               setTimeout(() => setExportNotice(null), 3500);
@@ -1571,7 +1629,7 @@ export function ImageStudioTab({
     };
     window.addEventListener('paste', handlePaste);
     return () => window.removeEventListener('paste', handlePaste);
-  }, [activeSlotId, autoEnhanceOnUpload, enhancePresetId, customEnhanceParams]);
+  }, [activeSlotId, activePreset.slots, autoEnhanceOnUpload, enhancePresetId, customEnhanceParams, enhancedOriginalsMap]);
 
   // Tự động bỏ viền đỏ chọn ô (activeSlotId) khi bấm ra ngoài ô ảnh hoặc nhấn Esc
   useEffect(() => {
@@ -1646,28 +1704,40 @@ export function ImageStudioTab({
           }
 
           setUploadedPhotos((prev) => {
-            const combined = mode === 'replace' ? [...finalPhotos] : [...finalPhotos, ...prev];
+            const keptExisting =
+              mode === 'replace' ? [] : stripDefaultSamplePhotos(prev, enhancedOriginalsMap);
+            const removedSamples = mode !== 'replace' && keptExisting.length < prev.length;
+            const combined = [...finalPhotos, ...keptExisting];
             setSlotAssignments((oldSlots) => {
-              const next = { ...oldSlots };
+              const next = removedSamples || mode === 'replace' ? {} : { ...oldSlots };
               activePreset.slots.forEach((slot, idx) => {
                 if (finalPhotos[idx]) {
                   next[slot.id] = finalPhotos[idx];
-                } else if (mode === 'replace' || !next[slot.id]) {
+                } else if (
+                  mode === 'replace' ||
+                  removedSamples ||
+                  !next[slot.id] ||
+                  isDefaultSamplePhoto(next[slot.id], enhancedOriginalsMap)
+                ) {
                   next[slot.id] = combined[idx % Math.max(1, combined.length)] || '';
                 }
               });
               return next;
             });
+            if (removedSamples || mode === 'replace') {
+              setExcludedPoolIndices([]);
+              setMultiFrameCustomIndices({});
+            }
             return combined;
           });
           setShowMultiFrameGallery(true);
           setMultiFrameOffsets({});
           setExportNotice(
             autoEnhanceOnUpload
-              ? `Đã tải & tự động làm nét HD ${finalPhotos.length} ảnh trước khi ghép!`
+              ? `Đã tải & tự động chỉnh màu tự nhiên, làm nét HD ${finalPhotos.length} ảnh (đã tự bỏ ảnh mẫu mặc định)!`
               : mode === 'replace'
               ? `Đã thay mới Kho Tự Ghép bằng ${finalPhotos.length} ảnh tải lên từ máy!`
-              : `Đã tải thêm ${finalPhotos.length} ảnh từ máy lên Kho Tự Ghép!`
+              : `Đã tải ${finalPhotos.length} ảnh mới vào Kho Tự Ghép!`
           );
           setTimeout(() => setExportNotice(null), 3500);
         }
@@ -4353,9 +4423,12 @@ export function ImageStudioTab({
               {/* CỘT 2 (6 COL): HÀNG CHỜ ẢNH TƯƠNG TỰ TỰ ĐỘNG TÌM (CHỜ CHỌN VÔ KHO TỰ GHÉP) */}
               <div className="lg:col-span-6 bg-indigo-50/70 rounded-xl border border-indigo-200 p-3 space-y-2 shadow-2xs">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-1.5">
+                  <div className="flex flex-wrap items-center gap-1.5">
                     <span className="px-2 py-0.5 rounded-md bg-indigo-600 text-white text-[10px] font-black uppercase">
                       Hàng Chờ Ảnh Tương Tự ({pendingSimilarImages.length})
+                    </span>
+                    <span className="px-1.5 py-0.5 rounded bg-rose-600 text-white text-[10px] font-extrabold">
+                      Ưu tiên Pinterest.com
                     </span>
                     <span className="text-[11px] font-bold text-indigo-950">
                       Bấm chọn để đưa vô Kho Tự Ghép
@@ -4414,7 +4487,7 @@ export function ImageStudioTab({
                           });
                         }
                       }}
-                      placeholder="Nhập tên diễn viên muốn tìm (hoặc để trống tự đọc từ nội dung bài)..."
+                      placeholder="Nhập tên diễn viên muốn tìm trên Pinterest.com (hoặc để trống tự đọc từ bài)..."
                       className="w-full pl-8 pr-7 py-1.5 rounded-lg bg-white border border-indigo-200 text-[11px] font-semibold text-slate-800 placeholder:text-slate-400 focus:outline-none focus:border-indigo-500"
                     />
                     {similarSearchQuery && (
@@ -4498,6 +4571,11 @@ export function ImageStudioTab({
                               );
                             }}
                           />
+                          {(item.source === 'pinterest' || /pinimg\.com|pinterest\./i.test(item.url)) && (
+                            <span className="absolute top-1 left-1 px-1 py-0.2 rounded bg-rose-600/90 text-white text-[8px] font-black tracking-tight shadow-xs">
+                              Pinterest
+                            </span>
+                          )}
                           <button
                             type="button"
                             onClick={() => {
@@ -4536,8 +4614,8 @@ export function ImageStudioTab({
                 ) : (
                   <div className="py-3 px-3 text-center text-[11px] text-indigo-800/80 border border-dashed border-indigo-300 rounded-lg bg-white/50">
                     {isSearchingSimilar
-                      ? '⏳ Hệ thống đang tự động tìm ảnh tương tự ngoài web...'
-                      : 'Khi bạn bấm "Lấy Ảnh & Tự Ghép" (hoặc bấm "🔍 Tìm Ảnh Tương Tự"), ảnh tương tự cùng nhân vật sẽ tự động hiện vào hàng chờ tại đây để bạn chọn vô kho tự ghép!'}
+                      ? '⏳ Hệ thống đang ưu tiên tìm ảnh tương tự trên Pinterest.com...'
+                      : 'Khi bạn bấm "Lấy Ảnh & Tự Ghép" (hoặc bấm "🔍 Tìm Ảnh Tương Tự"), hệ thống sẽ ưu tiên tìm ảnh từ Pinterest.com hiện vào hàng chờ tại đây để bạn chọn vô kho tự ghép!'}
                   </div>
                 )}
               </div>
