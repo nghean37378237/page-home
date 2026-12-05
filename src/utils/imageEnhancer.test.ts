@@ -7,6 +7,7 @@ import {
   deconvolveLuma,
   enhanceRgbaPixels,
   estimateNeutralWbGains,
+  getCollageSlotPolishParams,
   getPresetParams,
   ENHANCE_PRESETS,
 } from './imageEnhancer';
@@ -225,4 +226,20 @@ test('ENHANCE_PRESETS exposes all 5 pixel-faithful studio presets with natural_p
     'rescue_blur',
     'original_sharp',
   ]);
+});
+
+test('getCollageSlotPolishParams avoids double color grading on enhanced slots while polishing raw slots fully', () => {
+  const enhancedSlot = getCollageSlotPolishParams(true, getPresetParams('natural_pro'));
+  assert.ok(enhancedSlot.sharpen >= 45 && enhancedSlot.sharpen <= 65);
+  assert.equal(enhancedSlot.naturalColor, 0);
+  assert.equal(enhancedSlot.autoTone, 0);
+  assert.equal(enhancedSlot.vibrance, 0);
+  assert.equal(enhancedSlot.warmth, 0);
+  assert.equal(enhancedSlot.upscaleMinLongSide, 0);
+
+  const rawSlot = getCollageSlotPolishParams(false, getPresetParams('natural_pro'));
+  assert.ok(rawSlot.sharpen >= 82);
+  assert.ok(rawSlot.deblur >= 56);
+  assert.ok(rawSlot.naturalColor >= 75);
+  assert.equal(rawSlot.upscaleMinLongSide, 0);
 });

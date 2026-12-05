@@ -22,7 +22,9 @@ import {
   EnhanceParams,
   EnhancePresetId,
   enhanceImageSource,
+  getCollageSlotPolishParams,
   getPresetParams,
+  renderCrispCollageSlotCanvas,
 } from '../utils/imageEnhancer';
 import {
   SaveImageConfirmModal,
@@ -1116,6 +1118,55 @@ export function ImageStudioTab({
     }
   };
 
+  // Tự động làm nét HD & chỉnh màu tự nhiên cho các ảnh vừa chọn từ Hàng Chờ (Pinterest/Web) đưa vào Kho
+  const autoEnhanceSelectedSimilarUrls = async (rawUrls: string[]) => {
+    if (!autoEnhanceOnUpload || rawUrls.length === 0) return;
+    const targetParams = getPresetParams(enhancePresetId, customEnhanceParams);
+    setIsEnhancingBatch(true);
+    let enhancedDone = 0;
+    try {
+      for (let i = 0; i < rawUrls.length; i++) {
+        const rawUrl = rawUrls[i];
+        if (!rawUrl || enhancedOriginalsMap[rawUrl]) continue;
+        setEnhanceProgressLabel(`Đang làm nét HD ảnh #${i + 1}/${rawUrls.length}...`);
+        try {
+          const res = await enhanceImageSource(rawUrl, targetParams);
+          enhancedDone++;
+          setEnhancedOriginalsMap((prev) => ({
+            ...prev,
+            [res.enhancedDataUrl]: rawUrl,
+          }));
+          setUploadedPhotos((prev) =>
+            prev.map((p) => (p === rawUrl ? res.enhancedDataUrl : p))
+          );
+          setSlotAssignments((oldSlots) => {
+            let changed = false;
+            const next = { ...oldSlots };
+            Object.keys(next).forEach((k) => {
+              const sk = Number(k);
+              if (next[sk] === rawUrl) {
+                next[sk] = res.enhancedDataUrl;
+                changed = true;
+              }
+            });
+            return changed ? next : oldSlots;
+          });
+        } catch {
+          // Giữ ảnh gốc nếu trình duyệt không đọc được nguồn ngoài; bước xuất 2K vẫn tự làm nét per-slot
+        }
+      }
+      if (enhancedDone > 0) {
+        setExportNotice(
+          `✨ Đã tự động làm nét căng HD & chỉnh màu tự nhiên cho ${enhancedDone} ảnh trong kho!`
+        );
+        setTimeout(() => setExportNotice(null), 3500);
+      }
+    } finally {
+      setIsEnhancingBatch(false);
+      setEnhanceProgressLabel('');
+    }
+  };
+
   // Chọn 1 ảnh từ Hàng Chờ Ảnh Tương Tự đưa vào Kho Ảnh Tự Ghép
   const handleSelectSimilarToPool = (
     item: { url: string; alt: string },
@@ -1151,10 +1202,11 @@ export function ImageStudioTab({
     setShowMultiFrameGallery(true);
     setExportNotice(
       putAtFront
-        ? 'Đã đưa ảnh tương tự lên vị trí #1 trong Kho Tự Ghép và cập nhật tất cả khung!'
-        : 'Đã thêm ảnh tương tự vào Kho Tự Ghép!'
+        ? 'Đã đưa ảnh tương tự lên vị trí #1 và đang tự động làm nét HD...'
+        : 'Đã thêm ảnh vào Kho Tự Ghép và đang tự động làm nét HD...'
     );
     setTimeout(() => setExportNotice(null), 3000);
+    void autoEnhanceSelectedSimilarUrls([item.url]);
   };
 
   // Chọn toàn bộ ảnh trong Hàng Chờ đưa vào Kho Ảnh Tự Ghép
@@ -1187,8 +1239,11 @@ export function ImageStudioTab({
     });
     setPendingSimilarImages([]);
     setShowMultiFrameGallery(true);
-    setExportNotice(`Đã đưa toàn bộ ${urlsToAdd.length} ảnh tương tự vào Kho Tự Ghép!`);
+    setExportNotice(
+      `Đã đưa toàn bộ ${urlsToAdd.length} ảnh vào Kho Tự Ghép — đang tự động làm nét HD & chỉnh màu tự nhiên...`
+    );
     setTimeout(() => setExportNotice(null), 3500);
+    void autoEnhanceSelectedSimilarUrls(urlsToAdd);
   };
 
   // Hàm trích xuất toàn bộ ảnh từ Link Web, tự động ghép khung VÀ tự động tìm ảnh tương tự vào hàng chờ
@@ -2716,12 +2771,12 @@ export function ImageStudioTab({
       transforms = {},
       circleOverrides = {},
       storyCardKey,
-      exportRatioScale = 2,
+      exportRatioScale = 3,
     } = options;
 
     const canvas = document.createElement('canvas');
-    const targetW = ratio.exportWidth * (exportRatioScale / 2);
-    const targetH = ratio.exportHeight * (exportRatioScale / 2);
+    const targetW = Math.round(ratio.exportWidth * (exportRatioScale / 2));
+    const targetH = Math.round(ratio.exportHeight * (exportRatioScale / 2));
     canvas.width = targetW;
     canvas.height = targetH;
     const ctx = canvas.getContext('2d');
@@ -2801,8 +2856,17 @@ export function ImageStudioTab({
                   loadedImgs[slot.id] = proxyImg;
                   resolve();
                 };
-                proxyImg.onerror = () => resolve();
-                proxyImg.src = `https://wsrv.nl/?url=${encodeURIComponent(src)}&output=jpg`;
+                proxyImg.onerror = () => {
+                  const jpgFallback = new window.Image();
+                  jpgFallback.crossOrigin = 'anonymous';
+                  jpgFallback.onload = () => {
+                    loadedImgs[slot.id] = jpgFallback;
+                    resolve();
+                  };
+                  jpgFallback.onerror = () => resolve();
+                  jpgFallback.src = `https://wsrv.nl/?url=${encodeURIComponent(src)}&output=jpg&q=98`;
+                };
+                proxyImg.src = `https://wsrv.nl/?url=${encodeURIComponent(src)}&output=png`;
               } else {
                 resolve();
               }
@@ -2896,12 +2960,10 @@ export function ImageStudioTab({
 
       const img = loadedImgs[slot.id];
       if (img) {
-        ctx.save();
         const transform = transforms[slot.id] || { scale: 1, panX: 0, panY: 0, rotate: 0 };
-        const centerX = slotX + slotW / 2;
-        const centerY = slotY + slotH / 2;
-
-        const imgAspect = img.width / img.height;
+        const natW = Math.max(1, img.naturalWidth || img.width);
+        const natH = Math.max(1, img.naturalHeight || img.height);
+        const imgAspect = natW / natH;
         const slotAspect = slotW / slotH;
         let baseDrawW = slotW;
         let baseDrawH = slotH;
@@ -2911,7 +2973,6 @@ export function ImageStudioTab({
           baseDrawH = slotW / imgAspect;
         }
 
-        // Cô lập ma trận biến đổi của ảnh để không làm lệch chữ/nhãn slot.badge phía sau
         // Giới hạn panX/panY khớp chuẩn phần xem trước để không hở nền và không lệch khung
         const safeScale = Math.max(1, transform.scale || 1);
         const isQuarterRotated = Math.abs(transform.rotate % 180) === 90;
@@ -2925,14 +2986,26 @@ export function ImageStudioTab({
         const clampedPanX = Math.max(-maxPanX, Math.min(maxPanX, transform.panX));
         const clampedPanY = Math.max(-maxPanY, Math.min(maxPanY, transform.panY));
 
-        // Khớp 100% thứ tự phép biến đổi CSS: scale(s) translate(panX%, panY%) rotate(deg)
-        ctx.translate(centerX, centerY);
-        ctx.scale(safeScale, safeScale);
-        ctx.translate((clampedPanX / 100) * slotW, (clampedPanY / 100) * slotH);
-        ctx.rotate((transform.rotate * Math.PI) / 180);
+        // Render riêng từng ô ảnh theo đúng kích thước 2K bằng lấy mẫu nhiều bước + làm nét quang học & màu tự nhiên
+        // trước khi ghép lên khung (giữ nguyên độ sắc nét tuyệt đối cho chữ, viền bo góc và logo)
+        const slotSrc = slotPhotos[slot.id] || '';
+        const isAlreadyEnhanced = Boolean(slotSrc && enhancedOriginalsMap[slotSrc]);
+        const activeEnhanceParams = getPresetParams(enhancePresetId, customEnhanceParams);
+        const polishParams = getCollageSlotPolishParams(isAlreadyEnhanced, activeEnhanceParams);
 
-        ctx.drawImage(img, -baseDrawW / 2, -baseDrawH / 2, baseDrawW, baseDrawH);
-        ctx.restore();
+        const crispSlotCanvas = renderCrispCollageSlotCanvas({
+          img,
+          slotW,
+          slotH,
+          baseDrawW,
+          baseDrawH,
+          safeScale,
+          clampedPanX,
+          clampedPanY,
+          rotateDeg: transform.rotate || 0,
+          polishParams,
+        });
+        ctx.drawImage(crispSlotCanvas, slotX, slotY, slotW, slotH);
       } else {
         ctx.fillStyle = '#e2e8f0';
         ctx.fillRect(slotX, slotY, slotW, slotH);
@@ -3050,8 +3123,12 @@ export function ImageStudioTab({
 
       const plainLen = edOverlay.rawTitle.length;
       const autoAdjust = plainLen > 95 ? 0.82 : plainLen > 70 ? 0.92 : 1;
+      const edScale = targetW / 1080;
       const edFontPx = Math.round(
-        Math.max(24, Math.min(72, targetW * 0.047 * editorialTitleFontScale * autoAdjust))
+        Math.max(
+          24 * edScale,
+          Math.min(72 * edScale, targetW * 0.047 * editorialTitleFontScale * autoAdjust)
+        )
       );
       const normalFont = `700 ${edFontPx}px Georgia, "Times New Roman", serif`;
       const highlightFont = `italic 700 ${edFontPx}px Georgia, "Times New Roman", serif`;
@@ -3332,8 +3409,8 @@ export function ImageStudioTab({
     return canvas;
   };
 
-  // Export high resolution canvas for main editor
-  const generateCanvas = async (exportRatioScale = 2): Promise<HTMLCanvasElement> => {
+  // Export high resolution 2K Super-HD canvas for main editor
+  const generateCanvas = async (exportRatioScale = 3): Promise<HTMLCanvasElement> => {
     return generateCanvasForConfig({
       preset: activePreset,
       ratio: activeRatio,
@@ -3371,7 +3448,7 @@ export function ImageStudioTab({
         slotPhotos,
         circleOverrides,
         storyCardKey,
-        exportRatioScale: 2,
+        exportRatioScale: 3,
       });
 
       if (mode === 'copy') {
@@ -3379,7 +3456,9 @@ export function ImageStudioTab({
           if (!blob) return;
           try {
             await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
-            setExportNotice(`Đã Copy ảnh khung "${preset.name}" vào Clipboard!`);
+            setExportNotice(
+              `Đã Copy ảnh nét 2K khung "${preset.name}" (${canvas.width}×${canvas.height}) vào Clipboard!`
+            );
             setTimeout(() => setExportNotice(null), 3500);
           } catch {
             setExportNotice('Trình duyệt chưa hỗ trợ copy trực tiếp, hãy bấm nút Tải PNG!');
@@ -3387,11 +3466,11 @@ export function ImageStudioTab({
           }
         }, 'image/png');
       } else {
-        const blob = await canvasToImageBlob(canvas, 'png', 0.95);
+        const blob = await canvasToImageBlob(canvas, 'png', 1);
         if (pickerResult && pickerResult.status === 'picked') {
           await writeBlobToPickedHandle(pickerResult.handle, blob);
           setExportNotice(
-            `Đã lưu ảnh "${pickerResult.handle.name}" (${ratio.id}) tại vị trí bạn đã chọn!`
+            `Đã lưu ảnh nét 2K "${pickerResult.handle.name}" (${canvas.width}×${canvas.height}) tại vị trí bạn đã chọn!`
           );
           setTimeout(() => setExportNotice(null), 3500);
         } else {
@@ -3420,8 +3499,8 @@ export function ImageStudioTab({
       if (pickerResult.status === 'cancelled') return;
 
       setIsExporting(true);
-      const canvas = await generateCanvas(2);
-      const blob = await canvasToImageBlob(canvas, format, format === 'jpeg' ? 0.97 : 1);
+      const canvas = await generateCanvas(3);
+      const blob = await canvasToImageBlob(canvas, format, format === 'jpeg' ? 0.98 : 1);
 
       if (pickerResult.status === 'picked') {
         await writeBlobToPickedHandle(pickerResult.handle, blob);
@@ -3476,14 +3555,16 @@ export function ImageStudioTab({
   const handleCopyImage = async () => {
     try {
       setIsExporting(true);
-      const canvas = await generateCanvas(2);
+      const canvas = await generateCanvas(3);
       canvas.toBlob(async (blob) => {
         if (!blob) return;
         try {
           await navigator.clipboard.write([
             new ClipboardItem({ 'image/png': blob }),
           ]);
-          setExportNotice('Đã sao chép ảnh vào Clipboard! Dán ngay vào Facebook hoặc Zalo.');
+          setExportNotice(
+            `Đã sao chép ảnh nét 2K (${canvas.width}×${canvas.height}) vào Clipboard! Dán ngay vào Facebook hoặc Zalo.`
+          );
           setTimeout(() => setExportNotice(null), 4000);
         } catch {
           setExportNotice('Trình duyệt chưa hỗ trợ sao chép ảnh trực tiếp. Hãy bấm Tải Ảnh.');
@@ -3502,8 +3583,8 @@ export function ImageStudioTab({
     if (!currentWorkingTask) return;
     try {
       setIsExporting(true);
-      const canvas = await generateCanvas(1.5);
-      const dataUrl = canvas.toDataURL('image/jpeg', 0.85);
+      const canvas = await generateCanvas(2.4);
+      const dataUrl = canvas.toDataURL('image/jpeg', 0.94);
 
       await onUpdateTask(currentWorkingTask.id, {
         resultImageUrl: dataUrl,
@@ -4871,7 +4952,7 @@ export function ImageStudioTab({
                         {multiFrameVariations.length} Mẫu Khung 3 Ảnh Cho Bài Viết
                       </span>
                       <span className="px-2 py-0.5 rounded-md bg-rose-50 text-rose-700 border border-rose-200 text-[10px] font-bold font-mono">
-                        Ưu tiên 100% khung 3 ảnh • 3:4 (1080×1440)
+                        Ưu tiên 100% khung 3 ảnh • 3:4 Nét 2K (1620×2160)
                       </span>
                     </div>
                   </div>

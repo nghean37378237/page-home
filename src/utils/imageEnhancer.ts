@@ -36,15 +36,15 @@ export const ENHANCE_PRESETS: EnhancePresetConfig[] = [
     description:
       'Chỉnh màu đẹp tự nhiên, khử ám xám/xanh, da hồng ấm căng mịn, nền xanh trong nổi khối và làm nét quang học HD — giữ nguyên 100% ảnh gốc.',
     params: {
-      sharpen: 76,
-      deblur: 52,
-      clarity: 34,
-      autoTone: 46,
-      vibrance: 26,
-      smoothSkin: 34,
-      naturalColor: 78,
+      sharpen: 84,
+      deblur: 60,
+      clarity: 38,
+      autoTone: 48,
+      vibrance: 28,
+      smoothSkin: 32,
+      naturalColor: 80,
       warmth: 14,
-      upscaleMinLongSide: 1800,
+      upscaleMinLongSide: 2048,
     },
   },
   {
@@ -998,12 +998,18 @@ function loadCorsImage(src: string): Promise<HTMLImageElement> {
     img.crossOrigin = 'anonymous';
     img.onload = () => resolve(img);
     img.onerror = () => {
-      if (/^https?:\/\//i.test(src)) {
-        const proxyImg = new window.Image();
-        proxyImg.crossOrigin = 'anonymous';
-        proxyImg.onload = () => resolve(proxyImg);
-        proxyImg.onerror = () => reject(new Error('Không thể tải ảnh nguồn để làm nét'));
-        proxyImg.src = `/api/proxy-image?url=${encodeURIComponent(src)}`;
+      if (/^https?:\/\//i.test(src) && !src.includes('wsrv.nl')) {
+        const pngProxy = new window.Image();
+        pngProxy.crossOrigin = 'anonymous';
+        pngProxy.onload = () => resolve(pngProxy);
+        pngProxy.onerror = () => {
+          const jpgProxy = new window.Image();
+          jpgProxy.crossOrigin = 'anonymous';
+          jpgProxy.onload = () => resolve(jpgProxy);
+          jpgProxy.onerror = () => reject(new Error('Không thể tải ảnh nguồn để làm nét'));
+          jpgProxy.src = `https://wsrv.nl/?url=${encodeURIComponent(src)}&output=jpg&q=98`;
+        };
+        pngProxy.src = `https://wsrv.nl/?url=${encodeURIComponent(src)}&output=png`;
       } else {
         reject(new Error('Không thể đọc dữ liệu ảnh nguồn'));
       }
@@ -1101,7 +1107,7 @@ export async function enhanceImageSource(
 
   const enhancedDataUrl = hasAlpha
     ? workCanvas.toDataURL('image/png')
-    : workCanvas.toDataURL('image/jpeg', 0.96);
+    : workCanvas.toDataURL('image/jpeg', 0.98);
 
   return {
     enhancedDataUrl,
@@ -1112,3 +1118,183 @@ export async function enhanceImageSource(
     upscaled,
   };
 }
+
+/**
+ * Computes per-slot collage output polish parameters:
+ * - If the photo was already enhanced before compositing, applies output-stage micro-sharpening only
+ *   to recover resize softness without double-grading colors or overshooting edges.
+ * - If the photo is still raw/un-enhanced, applies full studio natural color + HD sharpening directly
+ *   at final slot resolution so every exported collage is crisp and vibrant.
+ */
+export function getCollageSlotPolishParams(
+  isAlreadyEnhanced: boolean,
+  baseParams?: Partial<EnhanceParams>
+): EnhanceParams {
+  if (isAlreadyEnhanced) {
+    return {
+      sharpen: 54,
+      deblur: 24,
+      clarity: 14,
+      vibrance: 0,
+      autoTone: 0,
+      smoothSkin: 0,
+      naturalColor: 0,
+      warmth: 0,
+      upscaleMinLongSide: 0,
+    };
+  }
+  const merged = clampEnhanceParams(baseParams || getPresetParams('natural_pro'));
+  return {
+    ...merged,
+    sharpen: Math.max(82, merged.sharpen),
+    deblur: Math.max(56, merged.deblur),
+    clarity: Math.max(34, merged.clarity),
+    upscaleMinLongSide: 0,
+  };
+}
+
+/**
+ * Progressive multi-step resampler (handles both downscaling >1.8x and upscaling >1.45x cleanly)
+ * so fine facial/hair details stay crisp without single-pass bilinear blur or aliasing.
+ */
+function buildProgressivelyResizedImageSource(
+  img: HTMLImageElement,
+  targetDrawW: number,
+  targetDrawH: number
+): HTMLCanvasElement | HTMLImageElement {
+  const natW = Math.max(1, img.naturalWidth || img.width);
+  const natH = Math.max(1, img.naturalHeight || img.height);
+  const dstW = Math.max(1, Math.round(targetDrawW));
+  const dstH = Math.max(1, Math.round(targetDrawH));
+
+  const scaleX = dstW / natW;
+  const scaleY = dstH / natH;
+  const maxScale = Math.max(scaleX, scaleY);
+  const minScale = Math.min(scaleX, scaleY);
+
+  // Within gentle 0.65x..1.35x range, direct high-quality draw is already optimal
+  if (minScale >= 0.65 && maxScale <= 1.35) {
+    return img;
+  }
+
+  let curW = natW;
+  let curH = natH;
+  let curCanvas = document.createElement('canvas');
+  curCanvas.width = curW;
+  curCanvas.height = curH;
+  const initCtx = curCanvas.getContext('2d');
+  if (!initCtx) return img;
+  initCtx.imageSmoothingEnabled = true;
+  initCtx.imageSmoothingQuality = 'high';
+  initCtx.drawImage(img, 0, 0, curW, curH);
+
+  // Progressive downscale (0.55x per step) prevents moiré and aliasing
+  let guard = 0;
+  while ((curW > dstW * 1.65 || curH > dstH * 1.65) && guard < 6) {
+    guard++;
+    const nextW = curW > dstW * 1.65 ? Math.max(dstW, Math.round(curW * 0.55)) : dstW;
+    const nextH = curH > dstH * 1.65 ? Math.max(dstH, Math.round(curH * 0.55)) : dstH;
+    const nextCanvas = document.createElement('canvas');
+    nextCanvas.width = nextW;
+    nextCanvas.height = nextH;
+    const nCtx = nextCanvas.getContext('2d');
+    if (!nCtx) break;
+    nCtx.imageSmoothingEnabled = true;
+    nCtx.imageSmoothingQuality = 'high';
+    nCtx.drawImage(curCanvas, 0, 0, nextW, nextH);
+    curCanvas = nextCanvas;
+    curW = nextW;
+    curH = nextH;
+  }
+
+  // Progressive upscale (1.42x per step) preserves smooth contours
+  guard = 0;
+  while ((curW < dstW * 0.78 || curH < dstH * 0.78) && guard < 6) {
+    guard++;
+    const nextW = curW < dstW * 0.78 ? Math.min(dstW, Math.round(curW * 1.42)) : dstW;
+    const nextH = curH < dstH * 0.78 ? Math.min(dstH, Math.round(curH * 1.42)) : dstH;
+    const nextCanvas = document.createElement('canvas');
+    nextCanvas.width = nextW;
+    nextCanvas.height = nextH;
+    const nCtx = nextCanvas.getContext('2d');
+    if (!nCtx) break;
+    nCtx.imageSmoothingEnabled = true;
+    nCtx.imageSmoothingQuality = 'high';
+    nCtx.drawImage(curCanvas, 0, 0, nextW, nextH);
+    curCanvas = nextCanvas;
+    curW = nextW;
+    curH = nextH;
+  }
+
+  return curCanvas;
+}
+
+/**
+ * Renders a single collage photo slot at its exact final pixel dimensions using progressive resampling,
+ * then applies pixel-faithful output sharpening & natural color polish BEFORE compositing into the frame
+ * (so borders, text overlays, badges, and watermarks remain 100% crisp with zero halos).
+ */
+export function renderCrispCollageSlotCanvas(options: {
+  img: HTMLImageElement;
+  slotW: number;
+  slotH: number;
+  baseDrawW: number;
+  baseDrawH: number;
+  safeScale: number;
+  clampedPanX: number;
+  clampedPanY: number;
+  rotateDeg: number;
+  polishParams: EnhanceParams;
+}): HTMLCanvasElement {
+  const {
+    img,
+    slotW,
+    slotH,
+    baseDrawW,
+    baseDrawH,
+    safeScale,
+    clampedPanX,
+    clampedPanY,
+    rotateDeg,
+    polishParams,
+  } = options;
+
+  const w = Math.max(1, Math.round(slotW));
+  const h = Math.max(1, Math.round(slotH));
+  const slotCanvas = document.createElement('canvas');
+  slotCanvas.width = w;
+  slotCanvas.height = h;
+  const sCtx = slotCanvas.getContext('2d');
+  if (!sCtx) return slotCanvas;
+
+  sCtx.imageSmoothingEnabled = true;
+  sCtx.imageSmoothingQuality = 'high';
+
+  const resampledSource = buildProgressivelyResizedImageSource(
+    img,
+    baseDrawW * safeScale,
+    baseDrawH * safeScale
+  );
+
+  sCtx.save();
+  sCtx.translate(w / 2, h / 2);
+  sCtx.scale(safeScale, safeScale);
+  sCtx.translate((clampedPanX / 100) * w, (clampedPanY / 100) * h);
+  sCtx.rotate((rotateDeg * Math.PI) / 180);
+  sCtx.drawImage(resampledSource, -baseDrawW / 2, -baseDrawH / 2, baseDrawW, baseDrawH);
+  sCtx.restore();
+
+  // Apply output-stage pixel sharpening & natural polish directly on the rendered slot pixels
+  if (w >= 24 && h >= 24) {
+    try {
+      const slotImgData = sCtx.getImageData(0, 0, w, h);
+      const polished = enhanceRgbaPixels(slotImgData.data, w, h, polishParams);
+      sCtx.putImageData(new ImageData(new Uint8ClampedArray(polished), w, h), 0, 0);
+    } catch {
+      // Fallback safely if canvas cannot read pixels
+    }
+  }
+
+  return slotCanvas;
+}
+
