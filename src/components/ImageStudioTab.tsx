@@ -121,26 +121,26 @@ type CircleQuickSnapPos =
   | 'bottom_center'
   | 'center';
 
-// Hàng 1: 8 mẫu ảnh cho bài viết (Kích thước ưu tiên mặc định: 3:4)
+// Danh sách toàn bộ các mẫu khung 3 ảnh cho bài viết (không gồm Story 9:16)
+const POST_3_PHOTO_PRESETS: CollagePreset[] = COLLAGE_PRESETS.filter(
+  (p) => p.photoCount === 3 && !p.id.startsWith('story-fb')
+);
+
+// Hàng 1: 10 mẫu khung 3 ảnh đa dạng bố cục cho bài viết (Kích thước ưu tiên mặc định: 3:4)
 const AUTO_MULTI_FRAME_IDS: {
   presetId: string;
   ratioId: string;
   badge: string;
 }[] = [
   {
-    presetId: '2-circle-bottom-right',
-    ratioId: '3:4',
-    badge: '1 Nền + 1 Tròn Góc (Hot)',
-  },
-  {
     presetId: '3-circle-split-h-right',
     ratioId: '3:4',
-    badge: '2 Ngang + 1 Tròn Phải',
+    badge: '2 Hàng Ngang + Ảnh Tròn Phải',
   },
   {
     presetId: '3-circle-split-v',
     ratioId: '3:4',
-    badge: '2 Cột + 1 Tròn Tâm PiP',
+    badge: '2 Cột Đôi + Ảnh Tròn Tâm',
   },
   {
     presetId: '3-top-big',
@@ -148,34 +148,39 @@ const AUTO_MULTI_FRAME_IDS: {
     badge: '1 Banner Trên + 2 Ô Dưới',
   },
   {
-    presetId: '4-grid-2x2',
+    presetId: '3-bottom-big',
     ratioId: '3:4',
-    badge: 'Lưới 4 Ảnh (2x2)',
+    badge: '2 Ô Trên + 1 Banner Dưới',
   },
   {
-    presetId: '2-split-v',
+    presetId: '3-left-big',
     ratioId: '3:4',
-    badge: '2 Cột Đôi Song Song',
+    badge: '1 Lớn Trái + 2 Xếp Phải',
   },
   {
-    presetId: '2-split-h',
+    presetId: '3-right-big',
     ratioId: '3:4',
-    badge: '2 Hàng Ngang (Trên - Dưới)',
+    badge: '2 Xếp Trái + 1 Lớn Phải',
   },
   {
-    presetId: '4-circle-banner-trio',
+    presetId: '3-circle-asym',
     ratioId: '3:4',
-    badge: 'Banner Trên + 2 Dưới + Tròn',
+    badge: '2 Ảnh Lệch + Ảnh Tròn Giao Điểm',
+  },
+  {
+    presetId: '3-circle-bottom-right-split',
+    ratioId: '3:4',
+    badge: '2 Cột Đôi + Ảnh Tròn Góc Dưới',
   },
   {
     presetId: '3-editorial-split-bottom-title',
     ratioId: '3:4',
-    badge: '3 Ảnh Tạp Chí + Chữ Dưới',
+    badge: '3 Ảnh Tạp Chí (2 Trái + 1 Phải)',
   },
   {
-    presetId: '2-editorial-split-v-bottom-title',
+    presetId: '3-editorial-top-big-bottom-title',
     ratioId: '3:4',
-    badge: '2 Ảnh Dọc Tạp Chí + Chữ Dưới',
+    badge: '3 Ảnh Tạp Chí (1 Trên + 2 Dưới)',
   },
 ];
 
@@ -403,57 +408,32 @@ export function ImageStudioTab({
   const [extractedRawUrls, setExtractedRawUrls] = useState<string[]>([]);
   const [extractedArticleBodyText, setExtractedArticleBodyText] = useState<string>('');
 
-  // --- HÀNG 1: 10 MẪU ẢNH CHO BÀI VIẾT (ƯU TIÊN MẶC ĐỊNH 3:4) ---
-  const favStorageKey = `celeb24h_fav10_post_v4_${currentUser?.id || currentUser?.name || 'default'}`;
+  // --- HÀNG 1: 10 MẪU KHUNG 3 ẢNH ĐA DẠNG CHO BÀI VIẾT (ƯU TIÊN MẶC ĐỊNH 3:4) ---
+  const favStorageKey = `celeb24h_fav10_post_3photo_v5_${currentUser?.id || currentUser?.name || 'default'}`;
   const [favoritePresetIds, setFavoritePresetIds] = useState<string[]>(() => {
+    const defaultIds = AUTO_MULTI_FRAME_IDS.map((item) => item.presetId);
     try {
-      const savedV4 = localStorage.getItem(favStorageKey);
-      if (savedV4) {
-        const parsed = JSON.parse(savedV4);
+      const savedV5 = localStorage.getItem(favStorageKey);
+      if (savedV5) {
+        const parsed = JSON.parse(savedV5);
         if (Array.isArray(parsed) && parsed.length > 0) {
-          const valid = parsed.filter((id: string) =>
-            COLLAGE_PRESETS.some((p) => p.id === id)
+          // Chỉ giữ lại đúng các khung 3 ảnh (loại bỏ khung khác) và đảm bảo đủ 10 khung khác nhau
+          const validUnique = Array.from(
+            new Set(
+              parsed.filter((id: string) => POST_3_PHOTO_PRESETS.some((p) => p.id === id))
+            )
           );
-          if (valid.length === 10) return valid;
-        }
-      }
-      const legacyV3Key = `celeb24h_fav9_post_v3_${currentUser?.id || currentUser?.name || 'default'}`;
-      const savedV3 = localStorage.getItem(legacyV3Key);
-      if (savedV3) {
-        const parsed = JSON.parse(savedV3);
-        if (Array.isArray(parsed) && parsed.length === 9) {
-          const valid = parsed.filter((id: string) =>
-            COLLAGE_PRESETS.some((p) => p.id === id)
-          );
-          if (valid.length === 9) {
-            return valid.includes('2-editorial-split-v-bottom-title')
-              ? [...valid, '2-split-v'].slice(0, 10)
-              : [...valid, '2-editorial-split-v-bottom-title'];
+          for (const fallbackId of defaultIds) {
+            if (validUnique.length >= 10) break;
+            if (!validUnique.includes(fallbackId)) validUnique.push(fallbackId);
           }
-        }
-      }
-      const legacyKey = `celeb24h_fav8_post_v2_${currentUser?.id || currentUser?.name || 'default'}`;
-      const savedV2 = localStorage.getItem(legacyKey);
-      if (savedV2) {
-        const parsed = JSON.parse(savedV2);
-        if (Array.isArray(parsed) && parsed.length === 8) {
-          const valid = parsed.filter((id: string) =>
-            COLLAGE_PRESETS.some((p) => p.id === id)
-          );
-          if (valid.length === 8) {
-            const with9 = valid.includes('3-editorial-split-bottom-title')
-              ? [...valid, '3-top-big'].slice(0, 9)
-              : [...valid, '3-editorial-split-bottom-title'];
-            return with9.includes('2-editorial-split-v-bottom-title')
-              ? [...with9, '2-split-v'].slice(0, 10)
-              : [...with9, '2-editorial-split-v-bottom-title'];
-          }
+          if (validUnique.length === 10) return validUnique;
         }
       }
     } catch {
       // ignore storage errors
     }
-    return AUTO_MULTI_FRAME_IDS.map((item) => item.presetId);
+    return defaultIds;
   });
 
   // --- HÀNG 2: 5 MẪU ẢNH STORY (MẶC ĐỊNH 9:16) ---
@@ -509,32 +489,36 @@ export function ImageStudioTab({
     }
   }, [favoriteStoryPresetIds, storyStorageKey]);
 
-  // Hàm bật/tắt 1 mẫu vào danh sách 8 mẫu bài viết hay dùng nhất
+  // Hàm bật/tắt 1 mẫu khung 3 ảnh vào danh sách 10 mẫu bài viết hay dùng nhất
   const handleToggleFavoritePreset = useCallback((presetId: string) => {
+    const targetPreset = POST_3_PHOTO_PRESETS.find((p) => p.id === presetId);
+    if (!targetPreset) {
+      setExportNotice('Hàng 1 hiện đang ưu tiên chỉ ghim các mẫu Khung 3 Ảnh!');
+      setTimeout(() => setExportNotice(null), 2500);
+      return;
+    }
     setFavoritePresetIds((prev) => {
       if (prev.includes(presetId)) {
         if (prev.length <= 1) {
-          setExportNotice('Cần giữ ít nhất 1 mẫu trong danh sách mẫu hay dùng!');
+          setExportNotice('Cần giữ ít nhất 1 mẫu trong danh sách khung 3 ảnh!');
           setTimeout(() => setExportNotice(null), 2500);
           return prev;
         }
-        const presetObj = COLLAGE_PRESETS.find((p) => p.id === presetId);
-        setExportNotice(`Đã bỏ "${presetObj?.name || presetId}" khỏi bộ 8 mẫu bài viết.`);
+        setExportNotice(`Đã bỏ "${targetPreset.name}" khỏi bộ 10 khung 3 ảnh.`);
         setTimeout(() => setExportNotice(null), 2500);
         return prev.filter((id) => id !== presetId);
       } else {
-        const presetObj = COLLAGE_PRESETS.find((p) => p.id === presetId);
-        if (prev.length >= 9) {
-          const next = [...prev.slice(0, 8), presetId];
+        if (prev.length >= 10) {
+          const next = [...prev.slice(0, 9), presetId];
           setExportNotice(
-            `Đã ghim "${presetObj?.name || presetId}" vào vị trí #9 trong Hàng 1 (9 mẫu bài viết)!`
+            `Đã ghim "${targetPreset.name}" vào vị trí #10 trong Hàng 1 (10 khung 3 ảnh)!`
           );
           setTimeout(() => setExportNotice(null), 3000);
           return next;
         }
         const next = [...prev, presetId];
         setExportNotice(
-          `Đã thêm "${presetObj?.name || presetId}" vào Hàng 1 (${next.length}/9 mẫu bài viết)!`
+          `Đã thêm "${targetPreset.name}" vào Hàng 1 (${next.length}/10 khung 3 ảnh)!`
         );
         setTimeout(() => setExportNotice(null), 2500);
         return next;
@@ -542,7 +526,7 @@ export function ImageStudioTab({
     });
   }, []);
 
-  // Hàm đổi mẫu tại đúng 1 ô cụ thể (từ #1 đến #10) trong Hàng 1 (10 mẫu bài viết)
+  // Hàm đổi mẫu tại đúng 1 ô cụ thể (từ #1 đến #10) trong Hàng 1 (10 mẫu khung 3 ảnh)
   const handleReplaceFavoriteSlot = useCallback((slotIndex: number, newPresetId: string) => {
     setFavoritePresetIds((prev) => {
       const next = [...prev];
@@ -577,13 +561,13 @@ export function ImageStudioTab({
   const handleResetDefaultFavorites = useCallback(() => {
     setFavoritePresetIds(AUTO_MULTI_FRAME_IDS.map((item) => item.presetId));
     setFavoriteStoryPresetIds(AUTO_STORY_FRAME_IDS.map((item) => item.presetId));
-    setExportNotice('Đã khôi phục mặc định: Hàng 1 (10 mẫu bài viết 3:4) & Hàng 2 (5 mẫu Story 9:16)!');
+    setExportNotice('Đã khôi phục mặc định: Hàng 1 (10 khung 3 ảnh đa dạng 3:4) & Hàng 2 (5 mẫu Story 9:16)!');
     setTimeout(() => setExportNotice(null), 2500);
   }, []);
 
   // --- STUDIO STATE ---
   const [uploadedPhotos, setUploadedPhotos] = useState<string[]>(SAMPLE_STUDIO_IMAGES);
-  const [selectedPresetId, setSelectedPresetId] = useState<string>('2-circle-bottom-right');
+  const [selectedPresetId, setSelectedPresetId] = useState<string>('3-circle-split-h-right');
   const [selectedRatioId, setSelectedRatioId] = useState<string>('3:4');
   const [categoryFilter, setCategoryFilter] = useState<string>('favorites');
 
@@ -885,51 +869,24 @@ export function ImageStudioTab({
         lower.includes('pip') ||
         selectedQuickRequirement === 'circle_pip'
       ) {
-        if (lower.includes('3 ảnh') || (count >= 3 && !lower.includes('2 ảnh'))) {
-          chosenPresetId = lower.includes('cột') || lower.includes('tâm')
-            ? '3-circle-split-v'
-            : '3-circle-split-h-right';
-          chosenRatioId = lower.includes('vuông') || lower.includes('1:1') ? '1:1' : '3:4';
-        } else {
-          chosenPresetId = lower.includes('tâm') || lower.includes('giữa')
-            ? '2-circle-pip'
-            : '2-circle-bottom-right';
-          chosenRatioId = '3:4';
-        }
-      } else if (
-        lower.includes('4 ảnh') ||
-        lower.includes('lưới') ||
-        lower.includes('2x2') ||
-        selectedQuickRequirement === '4_photos'
-      ) {
-        chosenPresetId = '4-grid-2x2';
-        chosenRatioId = lower.includes('4:5') || lower.includes('dọc') ? '4:5' : '1:1';
+        chosenPresetId = lower.includes('cột') || lower.includes('tâm')
+          ? '3-circle-split-v'
+          : '3-circle-split-h-right';
+        chosenRatioId = lower.includes('vuông') || lower.includes('1:1') ? '1:1' : '3:4';
       } else if (lower.includes('3 ảnh') || selectedQuickRequirement === '3_photos') {
         chosenPresetId = lower.includes('tròn')
           ? '3-circle-split-h-right'
           : lower.includes('dọc') || lower.includes('cột')
           ? '3-left-big'
           : '3-top-big';
-        chosenRatioId = '4:5';
-      } else if (lower.includes('2 ảnh') || selectedQuickRequirement === '2_photos') {
-        chosenPresetId = lower.includes('ngang') || lower.includes('trên dưới')
-          ? '2-split-h'
-          : lower.includes('tròn')
-          ? '2-circle-bottom-right'
-          : '2-split-v';
         chosenRatioId = '3:4';
       } else if (selectedQuickRequirement === 'feed_vertical') {
-        chosenPresetId = count >= 3 ? '3-top-big' : '2-circle-bottom-right';
+        chosenPresetId = '3-top-big';
         chosenRatioId = '4:5';
       } else {
-        // Mặc định thông minh theo số ảnh lấy được từ bài viết
-        if (count >= 3) {
-          chosenPresetId = '3-circle-split-h-right';
-          chosenRatioId = '3:4';
-        } else {
-          chosenPresetId = '2-circle-bottom-right';
-          chosenRatioId = '3:4';
-        }
+        // Ưu tiên mặc định khung 3 ảnh chuẩn 3:4
+        chosenPresetId = count >= 1 ? '3-circle-split-h-right' : '3-top-big';
+        chosenRatioId = '3:4';
       }
 
       // 2. Kiểm tra tỷ lệ khung nếu người dùng ghi rõ trong yêu cầu
@@ -2116,57 +2073,55 @@ export function ImageStudioTab({
     }
   };
 
-  // Filtered preset list by category
+  // Filtered preset list by category (ưu tiên khung 3 ảnh cho bài viết)
   const filteredPresets = useMemo(() => {
     if (categoryFilter === 'favorites') {
       return favoritePresetIds
-        .map((id) => COLLAGE_PRESETS.find((p) => p.id === id))
+        .map((id) => POST_3_PHOTO_PRESETS.find((p) => p.id === id))
         .filter((p): p is CollagePreset => Boolean(p));
     }
-    if (categoryFilter === 'all') return COLLAGE_PRESETS;
     if (categoryFilter === 'story') return COLLAGE_PRESETS.filter((p) => p.id.startsWith('story-fb'));
-    if (categoryFilter === '2-photo') return COLLAGE_PRESETS.filter((p) => p.photoCount === 2);
-    if (categoryFilter === '3-photo') return COLLAGE_PRESETS.filter((p) => p.photoCount === 3);
-    if (categoryFilter === '4-photo') return COLLAGE_PRESETS.filter((p) => p.photoCount === 4);
-    if (categoryFilter === 'circle') return COLLAGE_PRESETS.filter((p) => p.hasCircleAccent);
-    return COLLAGE_PRESETS.filter((p) => p.category === categoryFilter);
+    if (categoryFilter === '3-photo') return POST_3_PHOTO_PRESETS;
+    if (categoryFilter === 'circle') return POST_3_PHOTO_PRESETS.filter((p) => p.hasCircleAccent);
+    return POST_3_PHOTO_PRESETS;
   }, [categoryFilter, favoritePresetIds]);
 
-  // HÀNG 1: Danh sách 10 mẫu ảnh cho bài viết (Kích thước ưu tiên mặc định: 3:4)
+  // HÀNG 1: Danh sách 10 mẫu khung 3 ảnh đa dạng cho bài viết (Kích thước ưu tiên mặc định: 3:4)
   const multiFrameVariations = useMemo(() => {
     const ratio34 = COLLAGE_RATIOS.find((r) => r.id === '3:4') || COLLAGE_RATIOS[3];
     const ratio45 = COLLAGE_RATIOS.find((r) => r.id === '4:5') || COLLAGE_RATIOS[1];
 
-    let baseList = favoritePresetIds.slice(0, 10).map((presetId, idx) => {
-      const preset = COLLAGE_PRESETS.find((p) => p.id === presetId) || COLLAGE_PRESETS[0];
-      const defaultMeta = AUTO_MULTI_FRAME_IDS.find((m) => m.presetId === preset.id);
-      return {
-        slotIdx: idx,
-        presetId: preset.id,
-        ratioId: '3:4',
-        badge: defaultMeta?.badge || preset.name,
-        preset,
-        ratio: ratio34,
-      };
-    });
+    const fallback3Photo = POST_3_PHOTO_PRESETS[0] || COLLAGE_PRESETS[0];
+    let baseList = favoritePresetIds
+      .map((presetId) => POST_3_PHOTO_PRESETS.find((p) => p.id === presetId))
+      .filter((p): p is CollagePreset => Boolean(p))
+      .slice(0, 10)
+      .map((preset, idx) => {
+        const defaultMeta = AUTO_MULTI_FRAME_IDS.find((m) => m.presetId === preset.id);
+        return {
+          slotIdx: idx,
+          presetId: preset.id,
+          ratioId: '3:4',
+          badge: defaultMeta?.badge || preset.name,
+          preset,
+          ratio: ratio34,
+        };
+      });
 
-    if (selectedQuickRequirement === 'circle_pip') {
-      const circlePresets = COLLAGE_PRESETS.filter(
-        (p) => p.hasCircleAccent && !p.id.startsWith('story-fb')
-      ).slice(0, 10);
-      baseList = circlePresets.map((preset, idx) => ({
+    if (baseList.length === 0) {
+      baseList = POST_3_PHOTO_PRESETS.slice(0, 10).map((preset, idx) => ({
         slotIdx: idx,
         presetId: preset.id,
         ratioId: '3:4',
         badge: preset.name,
-        preset,
+        preset: preset || fallback3Photo,
         ratio: ratio34,
       }));
-    } else if (selectedQuickRequirement === '2_photos') {
-      const p2 = COLLAGE_PRESETS.filter(
-        (p) => p.photoCount === 2 && !p.id.startsWith('story-fb')
-      ).slice(0, 10);
-      baseList = p2.map((preset, idx) => ({
+    }
+
+    if (selectedQuickRequirement === 'circle_pip') {
+      const circle3Presets = POST_3_PHOTO_PRESETS.filter((p) => p.hasCircleAccent).slice(0, 10);
+      baseList = circle3Presets.map((preset, idx) => ({
         slotIdx: idx,
         presetId: preset.id,
         ratioId: '3:4',
@@ -2175,22 +2130,7 @@ export function ImageStudioTab({
         ratio: ratio34,
       }));
     } else if (selectedQuickRequirement === '3_photos') {
-      const p3 = COLLAGE_PRESETS.filter(
-        (p) => p.photoCount === 3 && !p.id.startsWith('story-fb')
-      ).slice(0, 9);
-      baseList = p3.map((preset, idx) => ({
-        slotIdx: idx,
-        presetId: preset.id,
-        ratioId: '3:4',
-        badge: preset.name,
-        preset,
-        ratio: ratio34,
-      }));
-    } else if (selectedQuickRequirement === '4_photos') {
-      const p4 = COLLAGE_PRESETS.filter(
-        (p) => p.photoCount === 4 && !p.id.startsWith('story-fb')
-      ).slice(0, 9);
-      baseList = p4.map((preset, idx) => ({
+      baseList = POST_3_PHOTO_PRESETS.slice(0, 10).map((preset, idx) => ({
         slotIdx: idx,
         presetId: preset.id,
         ratioId: '3:4',
@@ -3589,7 +3529,7 @@ export function ImageStudioTab({
                 )}
               </div>
               <p className="text-xs text-slate-500 mt-0.5">
-                Quy trình 3 bước khoa học: <b>(1)</b> Hút ảnh từ Link Web / Tải ảnh máy & Chọn ảnh tương tự → <b>(2)</b> Tự ghép 2 Hàng (8 Bài 3:4 + 4 Story 9:16) → <b>(3)</b> Bàn chỉnh sửa chi tiết & Xuất ảnh.
+                Quy trình 3 bước khoa học: <b>(1)</b> Hút ảnh từ Link Web / Tải ảnh máy & Chọn ảnh tương tự → <b>(2)</b> Tự ghép 2 Hàng (10 Khung 3 Ảnh 3:4 + 5 Story 9:16) → <b>(3)</b> Bàn chỉnh sửa chi tiết & Xuất ảnh.
               </p>
             </div>
           </div>
@@ -3678,12 +3618,12 @@ export function ImageStudioTab({
                 },
                 {
                   id: 'step2_auto' as const,
-                  label: 'Bước 2: Ghép Tự Động 2 Hàng (8 Bài 3:4 + 5 Story 9:16)',
-                  badge: '13 mẫu',
+                  label: 'Bước 2: Ghép Tự Động 2 Hàng (10 Khung 3 Ảnh + 5 Story 9:16)',
+                  badge: '15 mẫu',
                 },
                 {
                   id: 'step3_editor' as const,
-                  label: 'Bước 3: Bàn Sửa Lớn, 41 Mẫu & Logo Nổi',
+                  label: `Bước 3: Bàn Sửa Lớn, ${POST_3_PHOTO_PRESETS.length} Khung 3 Ảnh & Logo Nổi`,
                   badge: activeRatio.id,
                 },
               ].map((step) => {
@@ -3913,13 +3853,10 @@ export function ImageStudioTab({
                   Yêu cầu ghép nhanh:
                 </span>
                 {[
-                  { id: 'all_frames', label: `⭐ 10 Mẫu Hay Dùng Nhất (${favoritePresetIds.length}/10)` },
-                  { id: 'circle_pip', label: '⭕ Khung Tròn Góc / Tròn Tâm (PiP)' },
+                  { id: 'all_frames', label: `⭐ 10 Khung 3 Ảnh Đa Dạng (${favoritePresetIds.length}/10)` },
+                  { id: 'circle_pip', label: '⭕ 3 Ảnh + Khung Tròn (PiP)' },
                   { id: 'story_fb', label: '📱 Story FB 9:16 Viral' },
-                  { id: 'feed_vertical', label: '📐 Chuẩn Feed Dọc 4:5' },
-                  { id: '2_photos', label: '2 Ảnh' },
-                  { id: '3_photos', label: '3 Ảnh' },
-                  { id: '4_photos', label: '4 Ảnh (Lưới 2x2)' },
+                  { id: 'feed_vertical', label: '📐 3 Ảnh Feed Dọc 4:5' },
                 ].map((reqItem) => {
                   const isActive = selectedQuickRequirement === reqItem.id;
                   return (
@@ -3931,24 +3868,16 @@ export function ImageStudioTab({
                         setShowMultiFrameGallery(true);
                         if (reqItem.id === 'all_frames' && favoritePresetIds[0]) {
                           setSelectedPresetId(favoritePresetIds[0]);
+                          setSelectedRatioId('3:4');
                         } else if (reqItem.id === 'circle_pip') {
-                          setSelectedPresetId(
-                            uploadedPhotos.length >= 3
-                              ? '3-circle-split-h-right'
-                              : '2-circle-bottom-right'
-                          );
+                          setSelectedPresetId('3-circle-split-h-right');
                           setSelectedRatioId('3:4');
                         } else if (reqItem.id === 'story_fb') {
                           setSelectedPresetId('story-fb-before-after-classic');
                           setSelectedRatioId('9:16');
                         } else if (reqItem.id === 'feed_vertical') {
+                          setSelectedPresetId(favoritePresetIds[0] || '3-top-big');
                           setSelectedRatioId('4:5');
-                        } else if (reqItem.id === '2_photos') {
-                          setSelectedPresetId('2-circle-bottom-right');
-                        } else if (reqItem.id === '3_photos') {
-                          setSelectedPresetId('3-circle-split-h-right');
-                        } else if (reqItem.id === '4_photos') {
-                          setSelectedPresetId('4-grid-2x2');
                         }
                       }}
                       className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition-all cursor-pointer border ${
@@ -4061,10 +3990,10 @@ export function ImageStudioTab({
                         type="button"
                         onClick={() => handleRandomizeAll8FramesRichly()}
                         className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-gradient-to-r from-rose-600 to-orange-500 hover:from-rose-700 hover:to-orange-600 text-white text-[11px] font-extrabold cursor-pointer shadow-2xs transition-all"
-                        title="Đảo & tự ghép ngẫu nhiên toàn bộ ảnh trong kho thành 8 khung khác nhau thật phong phú"
+                        title="Đảo & tự ghép ngẫu nhiên toàn bộ ảnh trong kho thành 10 khung 3 ảnh khác nhau thật phong phú"
                       >
                         <Shuffle className="w-3 h-3" />
-                        <span>🎲 Đảo Ghép Phong Phú 8 Khung</span>
+                        <span>🎲 Đảo Ghép Phong Phú 10 Khung</span>
                       </button>
                     )}
 
@@ -4276,7 +4205,7 @@ export function ImageStudioTab({
                               🎲 ĐẢO ẢNH NGẪU NHIÊN ({randomComboPacks.length} BỘ ĐỀ XUẤT)
                             </span>
                             <span className="text-[11px] font-bold text-slate-700">
-                              Chọn bộ ảnh bất kỳ hoặc bấm Tự Ghép Phong Phú 8 Khung
+                              Chọn bộ ảnh bất kỳ hoặc bấm Tự Ghép Phong Phú 10 Khung 3 Ảnh
                             </span>
                           </div>
 
@@ -4289,9 +4218,9 @@ export function ImageStudioTab({
                                   ? 'bg-emerald-600 text-white border-emerald-700 shadow-2xs'
                                   : 'bg-white hover:bg-emerald-50 text-emerald-900 border-emerald-300'
                               }`}
-                              title="Mỗi khung trong 8 khung sẽ tự động lấy 1 tổ hợp ảnh ngẫu nhiên khác nhau từ kho để phong phú nhất"
+                              title="Mỗi khung trong 10 khung 3 ảnh sẽ tự động lấy 1 tổ hợp ảnh ngẫu nhiên khác nhau từ kho để phong phú nhất"
                             >
-                              ✨ Tự Ghép 8 Khung Khác Nhau
+                              ✨ Tự Ghép 10 Khung Khác Nhau
                             </button>
                             <button
                               type="button"
@@ -4713,12 +4642,14 @@ export function ImageStudioTab({
 
                     <div className="space-y-1.5">
                       <div className="text-[11px] font-extrabold text-amber-950">
-                        Hàng 1 — 10 Mẫu Ảnh Cho Bài Viết (Mặc định 3:4):
+                        Hàng 1 — 10 Mẫu Khung 3 Ảnh Đa Dạng Cho Bài Viết (Mặc định 3:4):
                       </div>
                       <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-2">
                         {Array.from({ length: 10 }).map((_, idx) => {
                           const currentId =
-                            favoritePresetIds[idx] || COLLAGE_PRESETS[idx]?.id || COLLAGE_PRESETS[0].id;
+                            favoritePresetIds[idx] ||
+                            POST_3_PHOTO_PRESETS[idx]?.id ||
+                            POST_3_PHOTO_PRESETS[0].id;
                           return (
                             <div
                               key={idx}
@@ -4732,9 +4663,9 @@ export function ImageStudioTab({
                                 onChange={(e) => handleReplaceFavoriteSlot(idx, e.target.value)}
                                 className="w-full text-[11px] font-bold text-slate-800 bg-transparent focus:outline-none cursor-pointer truncate"
                               >
-                                {COLLAGE_PRESETS.map((p) => (
+                                {POST_3_PHOTO_PRESETS.map((p) => (
                                   <option key={p.id} value={p.id}>
-                                    {p.name} ({p.photoCount} ảnh)
+                                    {p.name}
                                   </option>
                                 ))}
                               </select>
@@ -4842,7 +4773,7 @@ export function ImageStudioTab({
                 </div>
 
                 {/* ========================================================= */}
-                {/* HÀNG 1: 9 MẪU ẢNH CHO BÀI VIẾT (KÍCH THƯỚC MẶC ĐỊNH 3:4) */}
+                {/* HÀNG 1: 10 MẪU KHUNG 3 ẢNH ĐA DẠNG CHO BÀI VIẾT (3:4)     */}
                 {/* ========================================================= */}
                 <div className="space-y-2">
                   <div className="flex items-center justify-between gap-2">
@@ -4851,10 +4782,10 @@ export function ImageStudioTab({
                         Hàng 1
                       </span>
                       <span className="text-xs font-extrabold text-slate-800">
-                        {multiFrameVariations.length} Mẫu Ảnh Cho Bài Viết
+                        {multiFrameVariations.length} Mẫu Khung 3 Ảnh Cho Bài Viết
                       </span>
                       <span className="px-2 py-0.5 rounded-md bg-rose-50 text-rose-700 border border-rose-200 text-[10px] font-bold font-mono">
-                        Kích thước ưu tiên mặc định: 3:4 (1080×1440)
+                        Ưu tiên 100% khung 3 ảnh • 3:4 (1080×1440)
                       </span>
                     </div>
                   </div>
@@ -4901,10 +4832,10 @@ export function ImageStudioTab({
                                     setSelectedPresetId(newId);
                                     setSelectedRatioId('3:4');
                                   }}
-                                  title="Đổi mẫu bài viết cho ô này"
+                                  title="Đổi sang kiểu khung 3 ảnh khác cho ô này"
                                   className="flex-1 min-w-0 text-[10px] font-extrabold text-slate-800 bg-slate-50 hover:bg-amber-50 border border-slate-200 rounded px-1 py-0.5 cursor-pointer truncate"
                                 >
-                                  {COLLAGE_PRESETS.map((p) => (
+                                  {POST_3_PHOTO_PRESETS.map((p) => (
                                     <option key={p.id} value={p.id}>
                                       {p.name}
                                     </option>
@@ -6296,7 +6227,7 @@ export function ImageStudioTab({
                   <div className="flex items-center space-x-2">
                     <span className="text-xs font-bold text-slate-800 uppercase tracking-wider flex items-center gap-1.5">
                       <LayoutGrid className="w-3.5 h-3.5 text-rose-600" />
-                      Mẫu bố cục ({filteredPresets.length}/{COLLAGE_PRESETS.length} mẫu)
+                      Mẫu bố cục ({filteredPresets.length}/{categoryFilter === 'story' ? COLLAGE_PRESETS.filter((p) => p.id.startsWith('story-fb')).length : POST_3_PHOTO_PRESETS.length} mẫu)
                     </span>
                     <span className="text-xs font-bold text-rose-700 bg-rose-50 px-2 py-0.5 rounded-full border border-rose-200">
                       {activePreset.name}
@@ -6306,13 +6237,10 @@ export function ImageStudioTab({
                   {/* Filter tags */}
                   <div className="flex items-center space-x-1 overflow-x-auto text-xs font-bold">
                     {[
-                      { id: 'favorites', label: `⭐ 10 Mẫu Hay Dùng (${favoritePresetIds.length}/10)` },
-                      { id: 'all', label: `Tất cả (${COLLAGE_PRESETS.length})` },
-                      { id: 'story', label: 'Story FB' },
-                      { id: '2-photo', label: '2 Ảnh' },
-                      { id: '3-photo', label: '3 Ảnh' },
-                      { id: '4-photo', label: '4 Ảnh' },
+                      { id: 'favorites', label: `⭐ 10 Khung 3 Ảnh (${favoritePresetIds.length}/10)` },
+                      { id: '3-photo', label: `Tất cả Khung 3 Ảnh (${POST_3_PHOTO_PRESETS.length})` },
                       { id: 'circle', label: 'Khung Tròn' },
+                      { id: 'story', label: 'Story FB' },
                     ].map((cat) => (
                       <button
                         key={cat.id}
@@ -6334,26 +6262,26 @@ export function ImageStudioTab({
                   </div>
                 </div>
 
-                {/* Gợi ý nhanh cách chọn 8 mẫu hay dùng */}
+                {/* Gợi ý nhanh cách chọn 10 khung 3 ảnh hay dùng */}
                 <div className="flex flex-wrap items-center justify-between gap-2 mb-2.5 px-2.5 py-1.5 rounded-xl bg-amber-50/70 border border-amber-200/80 text-[11px] text-amber-900">
                   <div className="flex items-center gap-1.5">
                     <Star className="w-3.5 h-3.5 text-amber-500 fill-amber-500 shrink-0" />
                     <span>
                       {categoryFilter === 'favorites' ? (
                         <>
-                          Đang hiển thị <b>8 mẫu phổ biến bạn hay dùng nhất</b>. Muốn đổi mẫu khác, hãy bấm sang tab{' '}
+                          Đang hiển thị <b>10 khung 3 ảnh đa dạng hay dùng nhất</b>. Muốn đổi sang kiểu khung 3 ảnh khác, hãy bấm{' '}
                           <button
                             type="button"
-                            onClick={() => setCategoryFilter('all')}
+                            onClick={() => setCategoryFilter('3-photo')}
                             className="font-black underline text-rose-700 cursor-pointer"
                           >
-                            Tất cả (41)
+                            Tất cả Khung 3 Ảnh ({POST_3_PHOTO_PRESETS.length})
                           </button>{' '}
-                          rồi bấm nút <b>⭐ Ghim</b> trên mẫu bạn thích!
+                          rồi bấm <b>⭐ Ghim</b> mẫu bạn thích!
                         </>
                       ) : (
                         <>
-                          Bấm nút <b>⭐ Ghim</b> ở góc phải từng mẫu bên dưới để đưa vào <b>8 mẫu phổ biến hay dùng nhất</b> của bạn.
+                          Bấm nút <b>⭐ Ghim</b> ở góc phải từng mẫu khung 3 ảnh bên dưới để đưa vào <b>10 mẫu Hàng 1</b>.
                         </>
                       )}
                     </span>
@@ -6363,7 +6291,7 @@ export function ImageStudioTab({
                     onClick={handleResetDefaultFavorites}
                     className="text-[10px] font-bold text-amber-800 hover:text-amber-950 underline shrink-0 cursor-pointer"
                   >
-                    Đặt lại 8 mẫu mặc định
+                    Đặt lại 10 mẫu mặc định
                   </button>
                 </div>
 
@@ -6393,8 +6321,8 @@ export function ImageStudioTab({
                           }}
                           title={
                             isFav
-                              ? `Đang là mẫu hay dùng #${favIndex + 1} (Bấm để bỏ khỏi 8 mẫu)`
-                              : 'Bấm để thêm vào 8 mẫu phổ biến hay dùng nhất'
+                              ? `Đang là mẫu khung 3 ảnh #${favIndex + 1} (Bấm để bỏ khỏi 10 mẫu)`
+                              : 'Bấm để thêm vào 10 mẫu khung 3 ảnh hay dùng nhất'
                           }
                           className={`absolute top-3.5 right-3.5 z-20 inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full text-[9px] font-black shadow-xs transition-all cursor-pointer ${
                             isFav

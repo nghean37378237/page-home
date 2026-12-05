@@ -1645,5 +1645,79 @@
         "height": 100
       }
     ]
+  },
+  {
+    "id": "3-editorial-top-big-bottom-title",
+    "name": "3 Ảnh Tạp Chí (1 Lớn Trên + 2 Dưới) + Chữ Dưới",
+    "photoCount": 3,
+    "category": "creative",
+    "recommendedRatio": "3:4",
+    "bottomOverlay": {
+      "enabled": true,
+      "gradientHeightPercent": 42,
+      "defaultTitle": "From Hollywood's Golden Comedy Era to Back in Action — Cameron Diaz Never Lost Her Star Power",
+      "defaultHighlight": "Cameron Diaz",
+      "highlightColor": "#F5C451",
+      "accentLineColor": "#E5B84B",
+      "showAccentLines": true
+    },
+    "slots": [
+      {
+        "id": 0,
+        "x": 0,
+        "y": 0,
+        "width": 100,
+        "height": 52
+      },
+      {
+        "id": 1,
+        "x": 0,
+        "y": 52,
+        "width": 50,
+        "height": 48
+      },
+      {
+        "id": 2,
+        "x": 50,
+        "y": 52,
+        "width": 50,
+        "height": 48
+      }
+    ]
+  },
+  {
+    "id": "3-circle-bottom-right-split",
+    "name": "2 Cột Đôi + Ảnh Tròn Góc Dưới Phải",
+    "photoCount": 3,
+    "category": "creative",
+    "recommendedRatio": "3:4",
+    "hasCircleAccent": true,
+    "slots": [
+      {
+        "id": 0,
+        "x": 0,
+        "y": 0,
+        "width": 50,
+        "height": 100
+      },
+      {
+        "id": 1,
+        "x": 50,
+        "y": 0,
+        "width": 50,
+        "height": 100
+      },
+      {
+        "id": 2,
+        "x": 48,
+        "y": 50,
+        "width": 46,
+        "height": 34.5,
+        "shape": "circle",
+        "zIndex": 10,
+        "borderWidth": 6,
+        "borderColor": "#FFFFFF"
+      }
+    ]
   }
 ]
