@@ -1,4 +1,5 @@
 export type EnhancePresetId =
+  | 'natural_pro'
   | 'net_cang_hd'
   | 'studio_beauty'
   | 'rescue_blur'
@@ -12,6 +13,8 @@ export interface EnhanceParams {
   vibrance: number; // 0..100 (skin-safe natural color depth)
   autoTone: number; // 0..100 (highlight-safe auto levels & shadow recovery)
   smoothSkin: number; // 0..100 (edge-preserving bilateral denoise & clean flat skin)
+  naturalColor: number; // 0..100 (auto neutral WB + anti-haze + warm healthy natural skin tones)
+  warmth: number; // -50..50 (sunlit golden warmth vs cool crisp balance)
   upscaleMinLongSide: number; // 0 (keep size) or 1600..2048
 }
 
@@ -26,35 +29,57 @@ export interface EnhancePresetConfig {
 
 export const ENHANCE_PRESETS: EnhancePresetConfig[] = [
   {
-    id: 'net_cang_hd',
-    label: 'Nét Căng HD (Đẹp & Tự nhiên nhất)',
-    shortLabel: 'Nét Căng HD',
+    id: 'natural_pro',
+    label: 'Màu Đẹp Tự Nhiên & Nét HD (Nắng Ấm Trong Trẻo)',
+    shortLabel: 'Màu Tự Nhiên',
     badge: 'Khuyên dùng',
     description:
-      'Làm nét quang học rõ mắt, hàng mi, sợi tóc, khử sương mờ, cân sáng trong trẻo và giữ nguyên 100% ảnh gốc.',
+      'Chỉnh màu đẹp tự nhiên, khử ám xám/xanh, da hồng ấm căng mịn, nền xanh trong nổi khối và làm nét quang học HD — giữ nguyên 100% ảnh gốc.',
     params: {
-      sharpen: 86,
-      deblur: 65,
+      sharpen: 76,
+      deblur: 52,
+      clarity: 34,
+      autoTone: 46,
+      vibrance: 26,
+      smoothSkin: 34,
+      naturalColor: 78,
+      warmth: 14,
+      upscaleMinLongSide: 1800,
+    },
+  },
+  {
+    id: 'net_cang_hd',
+    label: 'Nét Căng HD & Trong Sáng',
+    shortLabel: 'Nét Căng HD',
+    description:
+      'Làm nét quang học rõ mắt, hàng mi, sợi tóc, khử sương mờ, cân màu tự nhiên nhẹ và giữ nguyên 100% ảnh gốc.',
+    params: {
+      sharpen: 88,
+      deblur: 66,
       clarity: 38,
       autoTone: 42,
       vibrance: 22,
       smoothSkin: 26,
+      naturalColor: 55,
+      warmth: 8,
       upscaleMinLongSide: 1800,
     },
   },
   {
     id: 'studio_beauty',
-    label: 'Đẹp Tự Nhiên & Sáng Trong',
-    shortLabel: 'Đẹp tự nhiên',
+    label: 'Da Sáng Mịn & Màu Êm Dịu',
+    shortLabel: 'Da sáng mịn',
     description:
-      'Tăng độ sáng trong trẻo, mịn da nhẹ sạch nhiễu hạt, màu tươi hài hòa và sắc nét êm mắt — không làm biến đổi ảnh.',
+      'Tăng độ sáng trong trẻo, mịn da nhẹ sạch nhiễu hạt, tông da ấm mịn tự nhiên và sắc nét êm mắt.',
     params: {
-      sharpen: 68,
-      deblur: 42,
-      clarity: 32,
+      sharpen: 64,
+      deblur: 38,
+      clarity: 28,
       autoTone: 52,
-      vibrance: 26,
-      smoothSkin: 40,
+      vibrance: 24,
+      smoothSkin: 46,
+      naturalColor: 68,
+      warmth: 10,
       upscaleMinLongSide: 1800,
     },
   },
@@ -64,14 +89,16 @@ export const ENHANCE_PRESETS: EnhancePresetConfig[] = [
     shortLabel: 'Cứu mờ/tối',
     badge: 'Mạnh',
     description:
-      'Khử mờ quang học 2 bước, phục hồi độ nét cho ảnh mờ hoặc nhỏ, đẩy sáng vùng tối và giảm hạt nén JPEG.',
+      'Khử mờ quang học 2 bước, phục hồi độ nét cho ảnh mờ hoặc nhỏ, đẩy sáng vùng tối, khử ám màu và giảm hạt nén JPEG.',
     params: {
       sharpen: 96,
       deblur: 92,
       clarity: 48,
       autoTone: 65,
-      vibrance: 20,
+      vibrance: 22,
       smoothSkin: 34,
+      naturalColor: 60,
+      warmth: 8,
       upscaleMinLongSide: 2048,
     },
   },
@@ -88,6 +115,8 @@ export const ENHANCE_PRESETS: EnhancePresetConfig[] = [
       autoTone: 0,
       vibrance: 0,
       smoothSkin: 14,
+      naturalColor: 0,
+      warmth: 0,
       upscaleMinLongSide: 1800,
     },
   },
@@ -104,17 +133,19 @@ export function getPresetParams(
   return { ...(found ? found.params : ENHANCE_PRESETS[0].params) };
 }
 
-export function clampEnhanceParams(params: EnhanceParams): EnhanceParams {
-  const clamp = (v: number, min: number, max: number) =>
-    Number.isFinite(v) ? Math.max(min, Math.min(max, v)) : min;
+export function clampEnhanceParams(params: Partial<EnhanceParams>): EnhanceParams {
+  const clamp = (v: number | undefined, fallback: number, min: number, max: number) =>
+    typeof v === 'number' && Number.isFinite(v) ? Math.max(min, Math.min(max, v)) : fallback;
   return {
-    sharpen: clamp(params.sharpen, 0, 100),
-    deblur: clamp(params.deblur ?? 50, 0, 100),
-    clarity: clamp(params.clarity, 0, 100),
-    vibrance: clamp(params.vibrance, 0, 100),
-    autoTone: clamp(params.autoTone, 0, 100),
-    smoothSkin: clamp(params.smoothSkin, 0, 100),
-    upscaleMinLongSide: clamp(Math.round(params.upscaleMinLongSide), 0, 2400),
+    sharpen: clamp(params.sharpen, 76, 0, 100),
+    deblur: clamp(params.deblur, 52, 0, 100),
+    clarity: clamp(params.clarity, 34, 0, 100),
+    vibrance: clamp(params.vibrance, 26, 0, 100),
+    autoTone: clamp(params.autoTone, 46, 0, 100),
+    smoothSkin: clamp(params.smoothSkin, 34, 0, 100),
+    naturalColor: clamp(params.naturalColor, 78, 0, 100),
+    warmth: clamp(params.warmth, 14, -50, 50),
+    upscaleMinLongSide: Math.round(clamp(params.upscaleMinLongSide, 1800, 0, 2400)),
   };
 }
 
@@ -152,6 +183,145 @@ export function computeTargetDimensions(
 
 function clampByte(v: number): number {
   return v < 0 ? 0 : v > 255 ? 255 : Math.round(v);
+}
+
+function smoothstep(edge0: number, edge1: number, x: number): number {
+  if (edge1 === edge0) return x < edge0 ? 0 : 1;
+  const t = Math.max(0, Math.min(1, (x - edge0) / (edge1 - edge0)));
+  return t * t * (3 - 2 * t);
+}
+
+/**
+ * Continuous human skin-tone probability weight in [0..1] across fair, olive, and sun-kissed bronze complexions.
+ * Smooth Hermite transitions prevent banding or blotches while isolating skin from blue water, gray concrete, and foliage.
+ */
+export function computeSkinWeight(r: number, g: number, b: number): number {
+  const maxC = Math.max(r, g, b);
+  const minC = Math.min(r, g, b);
+  const delta = maxC - minC;
+  if (maxC < 42 || delta < 8) return 0;
+
+  // Hue in degrees [0..360)
+  let hue = 0;
+  if (maxC === r) {
+    hue = 60 * (((g - b) / delta) % 6);
+    if (hue < 0) hue += 360;
+  } else if (maxC === g) {
+    hue = 60 * ((b - r) / delta + 2);
+  } else {
+    hue = 60 * ((r - g) / delta + 4);
+  }
+
+  const sat = delta / maxC;
+  const luma = 0.299 * r + 0.587 * g + 0.114 * b;
+
+  // Warm skin hue band: peaks cleanly between 14° and 34°, fades smoothly at [4°..14°] and [34°..48°]
+  const hueLow = smoothstep(4, 14, hue);
+  const hueHigh = 1 - smoothstep(34, 48, hue);
+  const hueW = hueLow * hueHigh;
+  if (hueW <= 0.001) return 0;
+
+  // Saturation band: real skin sits roughly in 0.12..0.68 (avoids gray concrete & neon red swimwear)
+  const satLow = smoothstep(0.09, 0.2, sat);
+  const satHigh = 1 - smoothstep(0.58, 0.78, sat);
+  const satW = satLow * satHigh;
+  if (satW <= 0.001) return 0;
+
+  // Luma band: mid-dark shadow skin through bright sunlit skin, fading out in pure black & clipped white
+  const lumLow = smoothstep(38, 72, luma);
+  const lumHigh = 1 - smoothstep(225, 250, luma);
+  const lumW = lumLow * lumHigh;
+
+  // Red must meaningfully exceed blue for real skin
+  const rgDiff = smoothstep(2, 14, r - g);
+  const rbDiff = smoothstep(10, 28, r - b);
+
+  return hueW * satW * lumW * rgDiff * rbDiff;
+}
+
+/**
+ * Estimates gentle, highlight-safe White Balance multipliers from low-saturation neutral pixels.
+ * Removes green/cyan/grey outdoor haze cast without erasing intentional warm sunlight or ocean blues.
+ */
+export function estimateNeutralWbGains(
+  input: Uint8ClampedArray,
+  pixelCount: number,
+  naturalColorStrength: number
+): { wbR: number; wbG: number; wbB: number } {
+  if (naturalColorStrength <= 0.01 || pixelCount <= 0) {
+    return { wbR: 1, wbG: 1, wbB: 1 };
+  }
+
+  const stride = Math.max(1, Math.floor(pixelCount / 40000));
+  let sumR = 0;
+  let sumG = 0;
+  let sumB = 0;
+  let neutralCount = 0;
+
+  let allR = 0;
+  let allG = 0;
+  let allB = 0;
+  let allCount = 0;
+
+  for (let i = 0; i < pixelCount; i += stride) {
+    const p = i * 4;
+    if (input[p + 3] < 200) continue;
+    const r = input[p];
+    const g = input[p + 1];
+    const b = input[p + 2];
+    const maxC = Math.max(r, g, b);
+    const minC = Math.min(r, g, b);
+    const luma = 0.299 * r + 0.587 * g + 0.114 * b;
+
+    if (luma > 30 && luma < 240) {
+      allR += r;
+      allG += g;
+      allB += b;
+      allCount++;
+
+      const sat = maxC > 0 ? (maxC - minC) / maxC : 0;
+      // Neutral gray / sunlit white highlight samples (deck, concrete, towel, cloud, neutral glass)
+      if (sat < 0.24 && luma > 55 && luma < 238) {
+        sumR += r;
+        sumG += g;
+        sumB += b;
+        neutralCount++;
+      }
+    }
+  }
+
+  const useNeutral = neutralCount >= Math.max(40, allCount * 0.04);
+  const count = useNeutral ? neutralCount : allCount;
+  if (count < 20) {
+    return { wbR: 1, wbG: 1, wbB: 1 };
+  }
+
+  const avgR = (useNeutral ? sumR : allR) / count;
+  const avgG = (useNeutral ? sumG : allG) / count;
+  const avgB = (useNeutral ? sumB : allB) / count;
+  const targetGray = 0.299 * avgR + 0.587 * avgG + 0.114 * avgB;
+  if (targetGray < 15) {
+    return { wbR: 1, wbG: 1, wbB: 1 };
+  }
+
+  const rawR = targetGray / Math.max(10, avgR);
+  const rawG = targetGray / Math.max(10, avgG);
+  const rawB = targetGray / Math.max(10, avgB);
+
+  // Strictly bound WB correction to [0.91..1.09] and blend softly so warm daylight never turns cold/artificial
+  const bound = (v: number) => Math.max(0.91, Math.min(1.09, v));
+  const blend = (useNeutral ? 0.62 : 0.34) * naturalColorStrength;
+
+  // Never cool down an already-warm sunlit scene aggressively; focus on cleaning green/blue/grey casts
+  const safeTargetR = Math.max(0.96, bound(rawR));
+  const safeTargetG = bound(rawG);
+  const safeTargetB = Math.min(1.05, bound(rawB));
+
+  return {
+    wbR: 1 + (safeTargetR - 1) * blend,
+    wbG: 1 + (safeTargetG - 1) * blend,
+    wbB: 1 + (safeTargetB - 1) * blend,
+  };
 }
 
 /**
@@ -332,7 +502,6 @@ export function computeEdgeMask(
 
   for (let i = 0; i < smoothGrad.length; i++) {
     const t = Math.max(0, Math.min(1, (smoothGrad[i] - lowThresh) * invSpan));
-    // Hermite smoothstep for seamless transition between smooth skin and sharp edges
     mask[i] = t * t * (3 - 2 * t);
   }
   return mask;
@@ -459,19 +628,18 @@ export function deconvolveLuma(
 }
 
 /**
- * 100% Pixel-Faithful Studio Photo Enhancement Engine (Zero Generative Alteration):
- * - Preserves 100% of original faces, expressions, lighting mood, background, objects, and framing
- * - Edge-Adaptive Skin Protection: bilateral denoise cleans flat skin/JPEG noise while keeping eyelashes & hair raw
- * - Optical Back-Projection Deconvolution tightens blurred edges cleanly
- * - Multi-Scale Luminance Sharpening + 3x3 Anti-Halo Overshoot Clamping
- * - Highlight-Safe Auto-Levels, Clean Shadow Lift & Wide-Radius Anti-Haze Clarity
- * - Mood-Preserving Chroma Scaling + Skin-Safe Natural Vibrance
+ * 100% Pixel-Faithful Studio Photo Enhancement & Natural Daylight Color Grading Engine:
+ * - Zero generative alteration: preserves 100% of original faces, expressions, background, objects, and framing
+ * - Bounded Neutral White Balance removes dull green/gray outdoor haze while preserving natural sunlight
+ * - Continuous Skin-Tone Calibration delivers clean, healthy, sunlit peach-bronze skin (never sallow or neon orange)
+ * - Filmic Highlight Rolloff + Shadow Recovery for clean 3D depth without blown highlights or crushed blacks
+ * - Edge-Adaptive Optical Deconvolution + Multi-Scale Sharpening with Anti-Halo Clamping
  */
 export function enhanceRgbaPixels(
   input: Uint8ClampedArray,
   width: number,
   height: number,
-  rawParams: EnhanceParams
+  rawParams: Partial<EnhanceParams>
 ): Uint8ClampedArray {
   const params = clampEnhanceParams(rawParams);
   const pixelCount = width * height;
@@ -498,7 +666,7 @@ export function enhanceRgbaPixels(
   // 1. Highlight-Safe Auto-Tone Histogram Bounds
   let lowBound = 0;
   let highBound = 255;
-  if (sampledCount > 50 && params.autoTone > 0) {
+  if (sampledCount > 50 && (params.autoTone > 0 || params.naturalColor > 0)) {
     const lowTarget = sampledCount * 0.008;
     const highTarget = sampledCount * 0.992;
     let acc = 0;
@@ -520,13 +688,21 @@ export function enhanceRgbaPixels(
   }
 
   const toneStrength = params.autoTone / 100;
-  const canStretchLevels = toneStrength > 0 && highBound - lowBound > 24;
+  const naturalColorStrength = params.naturalColor / 100;
+  const warmthStrength = params.warmth / 50; // -1..+1
+
+  // Auto-levels + gentle anti-haze black anchor
+  const effectiveToneStrength = Math.max(toneStrength, naturalColorStrength * 0.45);
+  const canStretchLevels = effectiveToneStrength > 0 && highBound - lowBound > 24;
   const effectiveLow = canStretchLevels ? Math.min(48, lowBound * 0.85) : 0;
   const effectiveHigh = canStretchLevels
     ? Math.max(206, highBound + (255 - highBound) * 0.18)
     : 255;
   const levelSpan = Math.max(1, effectiveHigh - effectiveLow);
-  const levelBlend = toneStrength * 0.62;
+  const levelBlend = effectiveToneStrength * 0.58;
+
+  // Neutral White Balance gains for natural daylight clarity
+  const { wbR, wbG, wbB } = estimateNeutralWbGains(input, pixelCount, naturalColorStrength);
 
   const sharpStrength = params.sharpen / 100;
   const deblurStrength = params.deblur / 100;
@@ -545,7 +721,6 @@ export function enhanceRgbaPixels(
     if (edgeMask) {
       cleanLum = new Float32Array(pixelCount);
       for (let i = 0; i < pixelCount; i++) {
-        // Protect sharp details from bilateral smoothing
         const keepDetail = edgeMask[i] * 0.85;
         cleanLum[i] = bilateral[i] + (lum[i] - bilateral[i]) * keepDetail;
       }
@@ -562,7 +737,6 @@ export function enhanceRgbaPixels(
     if (edgeMask) {
       detailBase = new Float32Array(pixelCount);
       for (let i = 0; i < pixelCount; i++) {
-        // Concentrate optical deblur on real edges/details; keep flat skin clean
         const w = 0.2 + 0.8 * edgeMask[i];
         detailBase[i] = cleanLum[i] + (deconvolved[i] - cleanLum[i]) * w;
       }
@@ -579,11 +753,10 @@ export function enhanceRgbaPixels(
   const blurEdge = needSharp || needClarity ? blur5x5Float(detailBase, width, height) : detailBase;
   const blurWide = needClarity ? blurWideFloat(detailBase, width, height) : detailBase;
 
-  // Strong crispness on eyes/hair/text with adaptive skin protection and strict single-stage anti-halo clamping
-  const microGain = sharpStrength * 2.15;
-  const edgeGain = sharpStrength * 1.3;
-  const wideClarityGain = clarityStrength * 0.65;
-  const haloAllowance = 4 + sharpStrength * 12;
+  const microGain = sharpStrength * 2.05;
+  const edgeGain = sharpStrength * 1.25;
+  const wideClarityGain = clarityStrength * 0.62;
+  const haloAllowance = 4 + sharpStrength * 11;
 
   for (let y = 0; y < height; y++) {
     const ym1 = (y > 0 ? y - 1 : 0) * width;
@@ -616,33 +789,33 @@ export function enhanceRgbaPixels(
 
       let targetL = lBase;
 
-      // Auto-tone + smooth shadow recovery + soft highlight protection
-      if (toneStrength > 0) {
+      // Auto-tone + smooth shadow recovery + soft filmic highlight rolloff
+      if (effectiveToneStrength > 0) {
         if (canStretchLevels) {
           const stretched = Math.max(0, Math.min(255, ((lBase - effectiveLow) / levelSpan) * 255));
           targetL = lBase + (stretched - lBase) * levelBlend;
         }
-        if (targetL < 120) {
+        if (targetL < 120 && toneStrength > 0) {
           const shadowWeight = 1 - targetL / 120;
-          targetL += toneStrength * 16 * shadowWeight * (targetL / 120 + 0.2);
+          targetL += toneStrength * 15 * shadowWeight * (targetL / 120 + 0.22);
         }
-        // Soft highlight protection above 225 so bright skin never blows out
-        if (targetL > 225 && targetL > lBase) {
-          const hiWeight = Math.min(1, (targetL - 225) / 30);
-          targetL = targetL - (targetL - lBase) * hiWeight * 0.55;
+        // Soft creamy highlight rolloff above 218 so sunlit skin never blows out flat white
+        if (targetL > 218 && targetL > lBase) {
+          const hiWeight = Math.min(1, (targetL - 218) / 37);
+          targetL = targetL - (targetL - lBase) * hiWeight * 0.62;
         }
       }
 
       // Gentle photographic S-curve + wide-radius Clarity/Anti-Haze
       if (clarityStrength > 0) {
         const norm = targetL / 255;
-        const sCurve = norm - 0.11 * clarityStrength * Math.sin(norm * Math.PI * 2);
+        const sCurve = norm - 0.095 * clarityStrength * Math.sin(norm * Math.PI * 2);
         targetL = Math.max(0, Math.min(255, sCurve * 255));
       }
 
       if (needClarity) {
         const wideDetail = lEdge - lWide;
-        const clarityDelta = Math.max(-28, Math.min(28, wideClarityGain * wideDetail));
+        const clarityDelta = Math.max(-24, Math.min(24, wideClarityGain * wideDetail));
         targetL += clarityDelta;
       }
 
@@ -650,14 +823,13 @@ export function enhanceRgbaPixels(
       if (needSharp) {
         const microDetail = lBase - lFine;
         const edgeDetail = lFine - lEdge;
-        // Suppress tiny sensor/JPEG grain in smooth skin; keep full micro-detail on eyes/hair
-        const noiseGate = smoothStrength * 1.45 * (1 - eMask * 0.8);
+        const noiseGate = smoothStrength * 1.5 * (1 - eMask * 0.8);
         const gatedMicro =
           Math.abs(microDetail) > noiseGate
             ? microDetail - Math.sign(microDetail) * noiseGate
             : 0;
 
-        const adaptiveWeight = 0.28 + 0.72 * eMask;
+        const adaptiveWeight = 0.26 + 0.74 * eMask;
         const rawSharpDelta = (microGain * gatedMicro + edgeGain * edgeDetail) * adaptiveWeight;
 
         const xm1 = x > 0 ? x - 1 : 0;
@@ -699,7 +871,7 @@ export function enhanceRgbaPixels(
 
       targetL = Math.max(0, Math.min(255, targetL));
 
-      // Exact hue/mood-preserving luminance transfer (blends multiplicative & additive safely)
+      // Exact hue-preserving luminance transfer
       let r = r0;
       let g = g0;
       let b = b0;
@@ -714,7 +886,6 @@ export function enhanceRgbaPixels(
             g = g0 * scale;
             b = b0 * scale;
           } else {
-            // Smooth additive fallback near white highlights to prevent hue shift
             r = r0 + totalDeltaL;
             g = g0 + totalDeltaL;
             b = b0 + totalDeltaL;
@@ -726,17 +897,76 @@ export function enhanceRgbaPixels(
         }
       }
 
-      // Skin-safe natural vibrance (never alters original lighting mood or makes skin orange)
-      if (vibranceStrength > 0) {
+      // 6. Natural Daylight Color Grading (Neutral WB + Clean Sun-Kissed Skin Calibration + Warmth Harmony)
+      const skinW =
+        naturalColorStrength > 0.01 || vibranceStrength > 0.01
+          ? computeSkinWeight(r, g, b)
+          : 0;
+
+      if (naturalColorStrength > 0.01) {
+        // 6a. Gentle Neutral White Balance (removes outdoor green/cyan/grey cast)
+        r *= wbR;
+        g *= wbG;
+        b *= wbB;
+
+        // 6b. Healthy Natural Skin-Tone Calibration (creamy peach-bronze glow, zero sallow green, zero neon orange)
+        if (skinW > 0.01) {
+          const skinEff = skinW * naturalColorStrength;
+          const skinLum = 0.299 * r + 0.587 * g + 0.114 * b;
+          const midBell = Math.sin(Math.max(0, Math.min(1, skinLum / 255)) * Math.PI);
+
+          // Subtle de-sallow & healthy sunlit skin tone balance
+          r += skinEff * (4.2 * midBell + r * 0.018);
+          g += skinEff * (1.1 * midBell - g * 0.008);
+          b += skinEff * (-1.8 * midBell - b * 0.012);
+
+          // Gentle midtone skin luminosity lift for fresh, natural glow
+          const skinLift = skinEff * 4.5 * midBell;
+          r += skinLift;
+          g += skinLift * 0.96;
+          b += skinLift * 0.9;
+
+          // Skin saturation guard: keeps tanned skin creamy & natural if already vivid
+          const sMax = Math.max(r, g, b);
+          const sMin = Math.min(r, g, b);
+          const sSat = sMax > 10 ? (sMax - sMin) / sMax : 0;
+          if (sSat > 0.56) {
+            const excess = Math.min(1, (sSat - 0.56) / 0.28);
+            const tamedFactor = 1 - excess * 0.16 * skinEff;
+            const sL = 0.299 * r + 0.587 * g + 0.114 * b;
+            r = sL + (r - sL) * tamedFactor;
+            g = sL + (g - sL) * tamedFactor;
+            b = sL + (b - sL) * tamedFactor;
+          }
+        }
+      }
+
+      // 6c. Sunlit Warmth / Crisp Cool Balance (weighted on midtones & sunlit highlights; keeps dark shadows clean)
+      if (Math.abs(warmthStrength) > 0.01) {
+        const curL = Math.max(0, Math.min(255, 0.299 * r + 0.587 * g + 0.114 * b));
+        const normL = curL / 255;
+        // Midtone + highlight bell keeps deep blacks/shadows clean & neutral
+        const warmWeight = smoothstep(0.08, 0.35, normL) * (1 - smoothstep(0.88, 1.0, normL) * 0.5);
+        // Protect ocean/sky pure blues from turning muddy when adding sunlit warmth
+        const blueProtection = warmthStrength > 0 && b > r + 14 ? 0.32 : 1.0;
+        const wEff = warmthStrength * warmWeight * blueProtection;
+
+        r += wEff * 12.5;
+        g += wEff * 3.2;
+        b -= wEff * 11.0;
+      }
+
+      // 7. Skin-Safe Natural Vibrance & Clean Background Depth (enhances sea/sky/outfits cleanly without over-baking skin)
+      if (vibranceStrength > 0.01) {
         const maxC = Math.max(r, g, b);
         const minC = Math.min(r, g, b);
         const deltaC = maxC - minC;
         if (deltaC > 1.5 && maxC > 4) {
           const sat = deltaC / maxC;
           const avgL = 0.299 * r + 0.587 * g + 0.114 * b;
-          const isWarmSkin = r > g && g > b && r - b < 110;
-          const skinDampen = isWarmSkin ? 0.55 : 1.0;
-          const boost = 1 + vibranceStrength * 0.5 * (1 - sat * 0.85) * skinDampen;
+          const skinDampen = 1 - skinW * 0.58;
+          // Deepen rich natural blues/reds slightly while keeping highlights airy
+          const boost = 1 + vibranceStrength * 0.52 * (1 - sat * 0.8) * skinDampen;
           r = avgL + (r - avgL) * boost;
           g = avgL + (g - avgL) * boost;
           b = avgL + (b - avgL) * boost;
@@ -835,11 +1065,11 @@ function drawProgressiveCanvasUpscale(
 }
 
 /**
- * 100% Pixel-Faithful Studio Photo Enhancement Pipeline (<150ms, zero alteration, zero API errors).
+ * 100% Pixel-Faithful Studio Photo Enhancement & Natural Color Pipeline (<150ms, zero alteration, zero API errors).
  */
 export async function enhanceImageSource(
   src: string,
-  rawParams: EnhanceParams
+  rawParams: Partial<EnhanceParams>
 ): Promise<EnhancedImageResult> {
   const params = clampEnhanceParams(rawParams);
   const img = await loadCorsImage(src);

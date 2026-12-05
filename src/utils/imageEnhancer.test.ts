@@ -2,9 +2,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   computeEdgeMask,
+  computeSkinWeight,
   computeTargetDimensions,
   deconvolveLuma,
   enhanceRgbaPixels,
+  estimateNeutralWbGains,
   getPresetParams,
   ENHANCE_PRESETS,
 } from './imageEnhancer';
@@ -36,12 +38,42 @@ test('computeEdgeMask separates smooth skin patches from crisp edges', () => {
     }
   }
   const mask = computeEdgeMask(src, w, h);
-  // Flat patch far from edge stays near 0 (protects flat skin)
   assert.ok(mask[8 * w + 2] < 0.05);
   assert.ok(mask[8 * w + 13] < 0.05);
-  // Crisp edge transition gets strong detail weight near 1
   assert.ok(mask[8 * w + 7] > 0.85);
   assert.ok(mask[8 * w + 8] > 0.85);
+});
+
+test('computeSkinWeight isolates natural human skin tones cleanly from ocean blue, foliage, and neutral gray', () => {
+  // Fair-warm natural skin
+  assert.ok(computeSkinWeight(212, 165, 134) > 0.7);
+  // Sun-kissed Mediterranean bronze skin (like reference photos)
+  assert.ok(computeSkinWeight(195, 138, 102) > 0.7);
+  // Ocean water blue
+  assert.equal(computeSkinWeight(55, 110, 165), 0);
+  // Neutral concrete / gray deck
+  assert.equal(computeSkinWeight(142, 142, 140), 0);
+  // Green foliage
+  assert.equal(computeSkinWeight(70, 155, 78), 0);
+});
+
+test('estimateNeutralWbGains removes greenish outdoor haze cast while staying strictly bounded', () => {
+  const count = 200;
+  const buf = new Uint8ClampedArray(count * 4);
+  for (let i = 0; i < count; i++) {
+    const p = i * 4;
+    // Slightly green-cast neutral concrete/deck
+    buf[p] = 148;
+    buf[p + 1] = 168;
+    buf[p + 2] = 152;
+    buf[p + 3] = 255;
+  }
+  const { wbR, wbG, wbB } = estimateNeutralWbGains(buf, count, 1.0);
+  assert.ok(wbG < 1.0, 'green gain should decrease to remove green cast');
+  assert.ok(wbR > 1.0, 'red gain should gently lift to neutralize green cast');
+  assert.ok(wbR >= 0.91 && wbR <= 1.09);
+  assert.ok(wbG >= 0.91 && wbG <= 1.09);
+  assert.ok(wbB >= 0.91 && wbB <= 1.09);
 });
 
 test('deconvolveLuma tightens a blurred edge transition while clamping overshoot', () => {
@@ -88,7 +120,6 @@ test('enhanceRgbaPixels sharpens edges cleanly with anti-halo clamping and prese
   assert.ok(out[edgeRightIdx] > out[farRightIdx]);
   assert.ok(out[edgeLeftIdx] >= 65);
   assert.ok(out[edgeRightIdx] <= 195);
-  // Neutral grayscale stays strictly neutral (zero color cast)
   assert.equal(out[edgeRightIdx], out[edgeRightIdx + 1]);
   assert.equal(out[edgeRightIdx + 1], out[edgeRightIdx + 2]);
 });
@@ -97,7 +128,6 @@ test('original_sharp keeps flat lighting & hue 100% faithful without shifting co
   const w = 12;
   const h = 12;
   const buf = new Uint8ClampedArray(w * h * 4);
-  // Simulate intentional cool-blue studio rim lighting (R=90, G=120, B=210)
   for (let i = 0; i < w * h; i++) {
     const p = i * 4;
     buf[p] = 90;
@@ -111,6 +141,41 @@ test('original_sharp keeps flat lighting & hue 100% faithful without shifting co
   assert.ok(Math.abs(out[mid] - 90) <= 2);
   assert.ok(Math.abs(out[mid + 1] - 120) <= 2);
   assert.ok(Math.abs(out[mid + 2] - 210) <= 2);
+});
+
+test('natural_pro warms and cleans skin tones without clipping highlights or destroying blue ocean depth', () => {
+  const w = 16;
+  const h = 16;
+  const buf = new Uint8ClampedArray(w * h * 4);
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const p = (y * w + x) * 4;
+      if (x < 8) {
+        // Slightly flat/dull outdoor skin tone
+        buf[p] = 178;
+        buf[p + 1] = 136;
+        buf[p + 2] = 114;
+      } else {
+        // Clean ocean blue background
+        buf[p] = 58;
+        buf[p + 1] = 96;
+        buf[p + 2] = 138;
+      }
+      buf[p + 3] = 255;
+    }
+  }
+
+  const out = enhanceRgbaPixels(buf, w, h, getPresetParams('natural_pro'));
+  const skinIdx = (8 * w + 2) * 4;
+  const seaIdx = (8 * w + 13) * 4;
+
+  // Skin gets healthy luminous peach-warm lift without blowing out or clipping
+  assert.ok(out[skinIdx] > buf[skinIdx], 'skin red channel should gain healthy sunlit warmth');
+  assert.ok(out[skinIdx] < 245, 'skin must not blow out or clip');
+  assert.ok(out[skinIdx] > out[skinIdx + 1] && out[skinIdx + 1] > out[skinIdx + 2]);
+
+  // Blue ocean stays cleanly blue (B > G > R) rather than turning muddy yellow
+  assert.ok(out[seaIdx + 2] > out[seaIdx + 1] && out[seaIdx + 1] > out[seaIdx]);
 });
 
 test('enhanceRgbaPixels boosts muted colors gently with vibrance while preserving transparency', () => {
@@ -139,6 +204,8 @@ test('enhanceRgbaPixels boosts muted colors gently with vibrance while preservin
     vibrance: 80,
     autoTone: 0,
     smoothSkin: 0,
+    naturalColor: 0,
+    warmth: 0,
     upscaleMinLongSide: 0,
   });
 
@@ -148,8 +215,14 @@ test('enhanceRgbaPixels boosts muted colors gently with vibrance while preservin
   assert.ok(newDiff > origDiff);
 });
 
-test('ENHANCE_PRESETS exposes all 4 pixel-faithful studio presets', () => {
-  assert.equal(ENHANCE_PRESETS.length, 4);
+test('ENHANCE_PRESETS exposes all 5 pixel-faithful studio presets with natural_pro first', () => {
+  assert.equal(ENHANCE_PRESETS.length, 5);
   const ids = ENHANCE_PRESETS.map((p) => p.id);
-  assert.deepEqual(ids, ['net_cang_hd', 'studio_beauty', 'rescue_blur', 'original_sharp']);
+  assert.deepEqual(ids, [
+    'natural_pro',
+    'net_cang_hd',
+    'studio_beauty',
+    'rescue_blur',
+    'original_sharp',
+  ]);
 });

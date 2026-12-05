@@ -54,6 +54,8 @@ const paramsMatch = (a: EnhanceParams, b: EnhanceParams) =>
   a.vibrance === b.vibrance &&
   a.autoTone === b.autoTone &&
   a.smoothSkin === b.smoothSkin &&
+  a.naturalColor === b.naturalColor &&
+  a.warmth === b.warmth &&
   a.upscaleMinLongSide === b.upscaleMinLongSide;
 
 export const ImageEnhanceModal: React.FC<ImageEnhanceModalProps> = ({
@@ -230,14 +232,14 @@ export const ImageEnhanceModal: React.FC<ImageEnhanceModalProps> = ({
             </div>
             <div>
               <h3 className="text-sm font-black text-slate-900 flex items-center gap-2">
-                <span>Làm Nét & Đẹp Ảnh Gốc Trước Khi Ghép</span>
+                <span>Chỉnh Màu Đẹp Tự Nhiên & Làm Nét HD Trước Khi Ghép</span>
                 <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[10px] font-extrabold">
                   <ShieldCheck className="w-3 h-3" />
                   Giữ nguyên 100% ảnh gốc
                 </span>
               </h3>
               <p className="text-[11px] text-slate-500">
-                Chỉ tăng độ nét quang học, làm trong sáng và sạch nhiễu hạt — tuyệt đối không vẽ lại hay thay đổi khuôn mặt & chi tiết ảnh
+                Khử ám xám/xanh, cân màu da hồng ấm trong trẻo, tăng độ nét quang học HD — tuyệt đối không vẽ lại hay thay đổi khuôn mặt & chi tiết ảnh
               </p>
             </div>
           </div>
@@ -415,7 +417,7 @@ export const ImageEnhanceModal: React.FC<ImageEnhanceModalProps> = ({
               <div className="absolute top-2.5 right-2.5 px-2 py-0.5 rounded-md bg-emerald-600/95 text-white text-[10px] font-bold pointer-events-none flex items-center gap-1">
                 <Sparkles className="w-2.5 h-2.5" />
                 <span>
-                  SAU (Nét HD
+                  SAU (Màu Tự Nhiên & Nét HD
                   {previewResult && previewResult.outW > 0
                     ? ` • ${previewResult.outW}×${previewResult.outH}`
                     : ''}
@@ -471,7 +473,7 @@ export const ImageEnhanceModal: React.FC<ImageEnhanceModalProps> = ({
                           {p.badge && (
                             <span
                               className={`px-1.5 py-0.5 rounded text-[9px] font-black shrink-0 ${
-                                p.id === 'net_cang_hd'
+                                p.id === 'natural_pro'
                                   ? 'bg-rose-600 text-white'
                                   : 'bg-slate-900 text-white'
                               }`}
@@ -498,40 +500,101 @@ export const ImageEnhanceModal: React.FC<ImageEnhanceModalProps> = ({
                   <button
                     type="button"
                     onClick={() => {
-                      setDraftPresetId('net_cang_hd');
-                      setDraftParams(getPresetParams('net_cang_hd'));
+                      setDraftPresetId('natural_pro');
+                      setDraftParams(getPresetParams('natural_pro'));
                     }}
                     className="text-[10px] font-bold text-rose-600 hover:underline cursor-pointer"
                   >
-                    Mặc định Nét Căng
+                    Mặc định Màu Tự Nhiên
                   </button>
                 </div>
 
                 {[
-                  { key: 'sharpen' as const, label: 'Độ sắc nét (mắt, tóc, viền)', max: 100 },
-                  { key: 'deblur' as const, label: 'Khử mờ quang học (Deconvolution)', max: 100 },
-                  { key: 'clarity' as const, label: 'Độ trong & Khử sương mờ', max: 100 },
-                  { key: 'autoTone' as const, label: 'Cân bằng sáng & Mở vùng tối', max: 100 },
-                  { key: 'vibrance' as const, label: 'Độ tươi màu tự nhiên', max: 100 },
-                  { key: 'smoothSkin' as const, label: 'Mịn da & Sạch nhiễu hạt', max: 100 },
-                ].map((s) => (
-                  <div key={s.key} className="space-y-0.5">
-                    <div className="flex items-center justify-between text-[11px]">
-                      <span className="font-semibold text-slate-700">{s.label}</span>
-                      <span className="font-mono font-bold text-slate-900 tabular-nums">
-                        {draftParams[s.key]}%
-                      </span>
+                  {
+                    key: 'naturalColor' as const,
+                    label: 'Màu đẹp tự nhiên (Khử ám + Da hồng ấm)',
+                    min: 0,
+                    max: 100,
+                    unit: '%',
+                  },
+                  {
+                    key: 'warmth' as const,
+                    label: 'Tông ấm ánh nắng / Mát trong',
+                    min: -50,
+                    max: 50,
+                    unit: '',
+                  },
+                  {
+                    key: 'sharpen' as const,
+                    label: 'Độ sắc nét (mắt, tóc, viền)',
+                    min: 0,
+                    max: 100,
+                    unit: '%',
+                  },
+                  {
+                    key: 'deblur' as const,
+                    label: 'Khử mờ quang học (Deconvolution)',
+                    min: 0,
+                    max: 100,
+                    unit: '%',
+                  },
+                  {
+                    key: 'clarity' as const,
+                    label: 'Độ trong & Khử sương mờ',
+                    min: 0,
+                    max: 100,
+                    unit: '%',
+                  },
+                  {
+                    key: 'autoTone' as const,
+                    label: 'Cân bằng sáng & Mở vùng tối',
+                    min: 0,
+                    max: 100,
+                    unit: '%',
+                  },
+                  {
+                    key: 'vibrance' as const,
+                    label: 'Độ tươi màu nền & trang phục',
+                    min: 0,
+                    max: 100,
+                    unit: '%',
+                  },
+                  {
+                    key: 'smoothSkin' as const,
+                    label: 'Mịn da & Sạch nhiễu hạt',
+                    min: 0,
+                    max: 100,
+                    unit: '%',
+                  },
+                ].map((s) => {
+                  const val = draftParams[s.key];
+                  const displayVal =
+                    s.key === 'warmth'
+                      ? val > 0
+                        ? `+${val} Ấm`
+                        : val < 0
+                          ? `${val} Mát`
+                          : '0 Cân bằng'
+                      : `${val}${s.unit}`;
+                  return (
+                    <div key={s.key} className="space-y-0.5">
+                      <div className="flex items-center justify-between text-[11px]">
+                        <span className="font-semibold text-slate-700">{s.label}</span>
+                        <span className="font-mono font-bold text-slate-900 tabular-nums">
+                          {displayVal}
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min={s.min}
+                        max={s.max}
+                        value={val}
+                        onChange={(e) => updateSlider(s.key, Number(e.target.value))}
+                        className="w-full h-1.5 bg-slate-200 rounded-lg appearance-none cursor-pointer accent-rose-600"
+                      />
                     </div>
-                    <input
-                      type="range"
-                      min={0}
-                      max={s.max}
-                      value={draftParams[s.key]}
-                      onChange={(e) => updateSlider(s.key, Number(e.target.value))}
-                      className="w-full h-1.5 bg-slate-200 rounded-lg appearance-none cursor-pointer accent-rose-600"
-                    />
-                  </div>
-                ))}
+                  );
+                })}
 
                 <div className="pt-1 flex flex-wrap items-center justify-between gap-1.5 border-t border-slate-200/80">
                   <span className="text-[11px] font-semibold text-slate-700">
@@ -561,67 +624,67 @@ export const ImageEnhanceModal: React.FC<ImageEnhanceModalProps> = ({
                 </div>
               </div>
             </div>
+          </div>
+        </div>
 
-            {/* Bottom Actions */}
-            <div className="space-y-2 pt-2 border-t border-slate-200">
-              <div className="flex items-center gap-2">
-                {isAlreadyEnhanced && (
-                  <button
-                    type="button"
-                    onClick={() => onRevertSingle(selectedIndex)}
-                    className="inline-flex items-center justify-center gap-1 px-3 py-2 rounded-xl border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 text-xs font-bold cursor-pointer"
-                  >
-                    <RotateCcw className="w-3.5 h-3.5" />
-                    <span>Gốc #{selectedIndex + 1}</span>
-                  </button>
-                )}
-
-                <button
-                  type="button"
-                  disabled={!previewResult?.enhancedUrl || isRenderingPreview}
-                  onClick={() => {
-                    if (!previewResult?.enhancedUrl) return;
-                    onApplySingle(
-                      selectedIndex,
-                      previewResult.enhancedUrl,
-                      originalSrc,
-                      draftPresetId,
-                      draftParams
-                    );
-                    onClose();
-                  }}
-                  className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white text-xs font-bold cursor-pointer"
-                >
-                  <Check className="w-3.5 h-3.5" />
-                  <span>Áp dụng ảnh #{selectedIndex + 1}</span>
-                </button>
-              </div>
-
+        {/* Sticky Footer Actions (Always visible without scrolling) */}
+        <div className="px-4 py-3 border-t border-slate-200 bg-slate-50/90 flex flex-wrap items-center justify-between gap-2 shrink-0">
+          <div className="flex items-center gap-2">
+            {isAlreadyEnhanced && (
               <button
                 type="button"
-                disabled={isBusyBatch || isRenderingPreview}
-                onClick={async () => {
-                  await onApplyAll(draftPresetId, draftParams);
-                  onClose();
-                }}
-                className="w-full inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-60 text-white text-xs font-black shadow-sm cursor-pointer transition-colors"
+                onClick={() => onRevertSingle(selectedIndex)}
+                className="inline-flex items-center justify-center gap-1 px-3 py-2 rounded-xl border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 text-xs font-bold cursor-pointer"
               >
-                {isBusyBatch ? (
-                  <>
-                    <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-                    <span>
-                      {batchProgressLabel || `Đang làm nét toàn bộ ${photos.length} ảnh...`}
-                    </span>
-                  </>
-                ) : (
-                  <>
-                    <Sparkles className="w-3.5 h-3.5" />
-                    <span>Làm nét & Đẹp TẤT CẢ {photos.length} ảnh trước khi ghép</span>
-                  </>
-                )}
+                <RotateCcw className="w-3.5 h-3.5" />
+                <span>Khôi phục gốc #{selectedIndex + 1}</span>
               </button>
-            </div>
+            )}
+
+            <button
+              type="button"
+              disabled={!previewResult?.enhancedUrl || isRenderingPreview}
+              onClick={() => {
+                if (!previewResult?.enhancedUrl) return;
+                onApplySingle(
+                  selectedIndex,
+                  previewResult.enhancedUrl,
+                  originalSrc,
+                  draftPresetId,
+                  draftParams
+                );
+                onClose();
+              }}
+              className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white text-xs font-bold cursor-pointer"
+            >
+              <Check className="w-3.5 h-3.5" />
+              <span>Áp dụng ảnh #{selectedIndex + 1}</span>
+            </button>
           </div>
+
+          <button
+            type="button"
+            disabled={isBusyBatch || isRenderingPreview}
+            onClick={async () => {
+              await onApplyAll(draftPresetId, draftParams);
+              onClose();
+            }}
+            className="flex-1 sm:flex-initial inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-60 text-white text-xs font-black shadow-sm cursor-pointer transition-colors"
+          >
+            {isBusyBatch ? (
+              <>
+                <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                <span>
+                  {batchProgressLabel || `Đang chỉnh màu & nét toàn bộ ${photos.length} ảnh...`}
+                </span>
+              </>
+            ) : (
+              <>
+                <Sparkles className="w-3.5 h-3.5" />
+                <span>Chỉnh Màu Tự Nhiên & Nét TẤT CẢ {photos.length} ảnh trước khi ghép</span>
+              </>
+            )}
+          </button>
         </div>
       </div>
     </div>

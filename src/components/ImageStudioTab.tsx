@@ -653,8 +653,9 @@ export function ImageStudioTab({
   });
   const [enhancePresetId, setEnhancePresetId] = useState<EnhancePresetId>(() => {
     try {
-      const saved = localStorage.getItem('celeb24h_enhance_preset_v1') as EnhancePresetId | null;
+      const saved = localStorage.getItem('celeb24h_enhance_preset_v2') as EnhancePresetId | null;
       if (
+        saved === 'natural_pro' ||
         saved === 'net_cang_hd' ||
         saved === 'studio_beauty' ||
         saved === 'rescue_blur' ||
@@ -665,10 +666,10 @@ export function ImageStudioTab({
     } catch {
       // ignore storage errors
     }
-    return 'net_cang_hd';
+    return 'natural_pro';
   });
   const [customEnhanceParams, setCustomEnhanceParams] = useState<EnhanceParams>(() =>
-    getPresetParams('net_cang_hd')
+    getPresetParams('natural_pro')
   );
   // Maps enhanced dataUrl -> untouched original src (never double-sharpen, enables instant 1-click revert)
   const [enhancedOriginalsMap, setEnhancedOriginalsMap] = useState<Record<string, string>>({});
@@ -687,7 +688,7 @@ export function ImageStudioTab({
   useEffect(() => {
     if (enhancePresetId !== 'custom') {
       try {
-        localStorage.setItem('celeb24h_enhance_preset_v1', enhancePresetId);
+        localStorage.setItem('celeb24h_enhance_preset_v2', enhancePresetId);
       } catch {
         // ignore
       }
@@ -1393,8 +1394,10 @@ export function ImageStudioTab({
     if (paramsOverride) setCustomEnhanceParams(paramsOverride);
 
     setIsEnhancingBatch(true);
-    setEnhanceProgressLabel(`Đang làm nét 0/${uploadedPhotos.length}...`);
-    setExportNotice(`Đang làm nét HD & tối ưu sáng trong cho ${uploadedPhotos.length} ảnh (giữ nguyên ảnh gốc)...`);
+    setEnhanceProgressLabel(`Đang chỉnh màu & nét 0/${uploadedPhotos.length}...`);
+    setExportNotice(
+      `Đang chỉnh màu đẹp tự nhiên & làm nét HD cho ${uploadedPhotos.length} ảnh (giữ nguyên 100% ảnh gốc)...`
+    );
     try {
       const snapshotPhotos = [...uploadedPhotos];
       const { enhancedList, newOriginals, urlReplacements, successCount, lastError } =
@@ -1403,7 +1406,7 @@ export function ImageStudioTab({
           targetParams,
           enhancedOriginalsMap,
           (done, total) => {
-            setEnhanceProgressLabel(`Đang làm nét ${done}/${total}...`);
+            setEnhanceProgressLabel(`Đang chỉnh màu & nét ${done}/${total}...`);
           }
         );
 
@@ -1422,7 +1425,7 @@ export function ImageStudioTab({
           return next;
         });
         setExportNotice(
-          `Đã làm nét căng & làm đẹp ${successCount}/${snapshotPhotos.length} ảnh chuẩn HD (giữ nguyên 100% ảnh gốc)!`
+          `Đã chỉnh màu đẹp tự nhiên & làm nét HD cho ${successCount}/${snapshotPhotos.length} ảnh (giữ nguyên 100% ảnh gốc)!`
         );
       } else {
         setExportNotice(
@@ -4010,18 +4013,29 @@ export function ImageStudioTab({
                     )}
 
                     {uploadedPhotos.length > 0 && (
-                      <button
-                        type="button"
-                        disabled={isEnhancingBatch}
-                        onClick={() => void handleEnhanceAllUploadedPhotos()}
-                        className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-800 border border-indigo-200 text-[11px] font-bold cursor-pointer transition-colors disabled:opacity-50"
-                        title="Làm nét quang học HD & tối ưu ánh sáng/độ trong (giữ nguyên 100% ảnh gốc) cho toàn bộ ảnh trong kho trước khi ghép"
-                      >
-                        <Sparkles className={`w-3 h-3 text-indigo-600 ${isEnhancingBatch ? 'animate-spin' : ''}`} />
-                        <span>
-                          {isEnhancingBatch ? enhanceProgressLabel || 'Đang làm nét...' : 'Làm nét HD'}
-                        </span>
-                      </button>
+                      <>
+                        <button
+                          type="button"
+                          disabled={isEnhancingBatch}
+                          onClick={() => void handleEnhanceAllUploadedPhotos()}
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-800 border border-indigo-200 text-[11px] font-bold cursor-pointer transition-colors disabled:opacity-50"
+                          title="Chỉnh màu đẹp tự nhiên (khử ám, da hồng ấm trong trẻo) & làm nét HD (giữ nguyên 100% ảnh gốc) cho toàn bộ ảnh trong kho"
+                        >
+                          <Sparkles className={`w-3 h-3 text-indigo-600 ${isEnhancingBatch ? 'animate-spin' : ''}`} />
+                          <span>
+                            {isEnhancingBatch ? enhanceProgressLabel || 'Đang chỉnh...' : 'Màu Tự Nhiên & Nét HD'}
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setEnhanceModalIndex(0)}
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-white hover:bg-slate-100 text-slate-700 border border-slate-300 text-[11px] font-bold cursor-pointer transition-colors"
+                          title="Mở bảng so sánh Trước / Sau để chỉnh màu tự nhiên & độ nét trực tiếp"
+                        >
+                          <Eye className="w-3 h-3 text-rose-600" />
+                          <span>So sánh màu</span>
+                        </button>
+                      </>
                     )}
 
                     <label className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-extrabold cursor-pointer shadow-2xs transition-colors">
@@ -4550,7 +4564,7 @@ export function ImageStudioTab({
                       B2
                     </span>
                     <span>
-                      Bước 2: Ghép Ảnh Tự Động 2 Hàng — Hàng 1 (8 Mẫu Bài Viết • Mặc định 3:4) & Hàng 2 (4 Mẫu Story • Mặc định 9:16)
+                      Bước 2: Ghép Ảnh Tự Động 2 Hàng — Hàng 1 (10 Khung 3 Ảnh • Mặc định 3:4) & Hàng 2 (5 Mẫu Story • Mặc định 9:16)
                     </span>
                   </div>
                   <div className="flex flex-wrap items-center gap-1.5">
@@ -4563,9 +4577,9 @@ export function ImageStudioTab({
                             ? 'bg-emerald-600 text-white shadow-2xs'
                             : 'text-slate-700 hover:text-slate-900'
                         }`}
-                        title="Tự động chia các bộ ảnh khác nhau từ Kho Tự Ghép vào 8 khung để 8 khung phong phú nhất"
+                        title="Tự động chia các bộ ảnh khác nhau từ Kho Tự Ghép vào 10 khung 3 ảnh để mỗi khung phong phú nhất"
                       >
-                        🎲 8 Khung Khác Nhau (Phong Phú)
+                        🎲 10 Khung Khác Nhau (Phong Phú)
                       </button>
                       <button
                         type="button"
@@ -6038,11 +6052,11 @@ export function ImageStudioTab({
                         >
                           <Sparkles className="w-3 h-3" />
                           <span>
-                            Tự làm nét: {autoEnhanceOnUpload ? 'BẬT' : 'TẮT'}
+                            Tự chỉnh màu & nét: {autoEnhanceOnUpload ? 'BẬT' : 'TẮT'}
                           </span>
                         </button>
 
-                        <div className="inline-flex items-center bg-white p-0.5 rounded-lg border border-slate-200">
+                        <div className="inline-flex items-center bg-white p-0.5 rounded-lg border border-slate-200 flex-wrap">
                           {ENHANCE_PRESETS.map((presetOpt) => {
                             const isSelected = enhancePresetId === presetOpt.id;
                             return (
@@ -6062,7 +6076,7 @@ export function ImageStudioTab({
                                 title={presetOpt.description}
                                 className={`px-2 py-0.5 rounded-md text-[10.5px] font-bold transition-colors cursor-pointer whitespace-nowrap disabled:opacity-60 ${
                                   isSelected
-                                    ? presetOpt.id === 'net_cang_hd'
+                                    ? presetOpt.id === 'natural_pro'
                                       ? 'bg-rose-600 text-white'
                                       : 'bg-slate-900 text-white'
                                     : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
@@ -6084,22 +6098,22 @@ export function ImageStudioTab({
                               disabled={isEnhancingBatch}
                               onClick={() => void handleEnhanceAllUploadedPhotos()}
                               className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[10.5px] font-extrabold bg-rose-600 hover:bg-rose-700 disabled:opacity-60 text-white cursor-pointer transition-colors whitespace-nowrap tabular-nums"
-                              title="Làm nét quang học HD, khử mờ, cân sáng trong trẻo và giữ nguyên 100% ảnh gốc cho toàn bộ ảnh nguồn"
+                              title="Chỉnh màu đẹp tự nhiên, khử ám mờ, cân sáng trong trẻo và làm nét quang học HD cho toàn bộ ảnh nguồn"
                             >
                               {isEnhancingBatch ? (
                                 <>
                                   <RefreshCw className="w-3 h-3 animate-spin" />
-                                  <span>{enhanceProgressLabel || 'Đang làm nét...'}</span>
+                                  <span>{enhanceProgressLabel || 'Đang chỉnh màu...'}</span>
                                 </>
                               ) : enhancedCount === uploadedPhotos.length && enhancedCount > 0 ? (
                                 <>
                                   <Check className="w-3 h-3" />
-                                  <span>Đã nét HD ({enhancedCount}/{uploadedPhotos.length})</span>
+                                  <span>Đã đẹp tự nhiên ({enhancedCount}/{uploadedPhotos.length})</span>
                                 </>
                               ) : (
                                 <>
                                   <Sparkles className="w-3 h-3" />
-                                  <span>Làm nét & Đẹp ({uploadedPhotos.length} ảnh)</span>
+                                  <span>Chỉnh màu & Nét ({uploadedPhotos.length} ảnh)</span>
                                 </>
                               )}
                             </button>
@@ -6109,7 +6123,7 @@ export function ImageStudioTab({
                               id="btn-open-enhance-compare"
                               onClick={() => setEnhanceModalIndex(0)}
                               className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[10.5px] font-bold bg-white hover:bg-slate-100 text-slate-700 border border-slate-300 cursor-pointer transition-colors whitespace-nowrap"
-                              title="Mở bảng so sánh Trước / Sau (zoom 1x–3x) để xem độ nét và tinh chỉnh trực tiếp"
+                              title="Mở bảng so sánh Trước / Sau (zoom 1x–3x) để xem màu tự nhiên, độ nét và tinh chỉnh trực tiếp"
                             >
                               <Eye className="w-3 h-3 text-rose-600" />
                               <span>So sánh & Tinh chỉnh</span>
