@@ -230,7 +230,8 @@ test('ENHANCE_PRESETS exposes all 5 pixel-faithful studio presets with natural_p
 
 test('getCollageSlotPolishParams avoids double color grading on enhanced slots while polishing raw slots fully', () => {
   const enhancedSlot = getCollageSlotPolishParams(true, getPresetParams('natural_pro'));
-  assert.ok(enhancedSlot.sharpen >= 45 && enhancedSlot.sharpen <= 65);
+  assert.ok(enhancedSlot.sharpen >= 32 && enhancedSlot.sharpen <= 48);
+  assert.ok(enhancedSlot.deblur >= 12 && enhancedSlot.deblur <= 24);
   assert.equal(enhancedSlot.naturalColor, 0);
   assert.equal(enhancedSlot.autoTone, 0);
   assert.equal(enhancedSlot.vibrance, 0);
@@ -238,8 +239,99 @@ test('getCollageSlotPolishParams avoids double color grading on enhanced slots w
   assert.equal(enhancedSlot.upscaleMinLongSide, 0);
 
   const rawSlot = getCollageSlotPolishParams(false, getPresetParams('natural_pro'));
-  assert.ok(rawSlot.sharpen >= 82);
-  assert.ok(rawSlot.deblur >= 56);
-  assert.ok(rawSlot.naturalColor >= 75);
+  assert.ok(rawSlot.sharpen >= 84);
+  assert.ok(rawSlot.deblur >= 64);
+  assert.ok(rawSlot.autoTone >= 58);
+  assert.ok(rawSlot.naturalColor >= 80);
   assert.equal(rawSlot.upscaleMinLongSide, 0);
 });
+
+test('natural_pro adaptively brightens dim/overcast portraits with luminous skin while keeping blacks crisp', () => {
+  const w = 24;
+  const h = 24;
+  const buf = new Uint8ClampedArray(w * h * 4);
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const p = (y * w + x) * 4;
+      if (x < 4) {
+        // Deep black hair / sunglasses
+        buf[p] = 10;
+        buf[p + 1] = 10;
+        buf[p + 2] = 12;
+      } else if (x < 16) {
+        // Dim/overcast outdoor skin (L ~ 120)
+        buf[p] = 148;
+        buf[p + 1] = 112;
+        buf[p + 2] = 92;
+      } else {
+        // Slightly dull overcast gray-white sky (L ~ 168)
+        buf[p] = 166;
+        buf[p + 1] = 170;
+        buf[p + 2] = 172;
+      }
+      buf[p + 3] = 255;
+    }
+  }
+
+  const out = enhanceRgbaPixels(buf, w, h, getPresetParams('natural_pro'));
+  const blackIdx = (12 * w + 1) * 4;
+  const skinIdx = (12 * w + 10) * 4;
+  const skyIdx = (12 * w + 20) * 4;
+
+  const origSkinL = 0.299 * buf[skinIdx] + 0.587 * buf[skinIdx + 1] + 0.114 * buf[skinIdx + 2];
+  const outSkinL = 0.299 * out[skinIdx] + 0.587 * out[skinIdx + 1] + 0.114 * out[skinIdx + 2];
+
+  // Dim portrait skin gains clean luminous brightness (+18..+45) without clipping
+  assert.ok(
+    outSkinL - origSkinL >= 16 && outSkinL - origSkinL <= 48,
+    `expected natural bright skin lift, got delta=${(outSkinL - origSkinL).toFixed(1)}`
+  );
+  assert.ok(out[skinIdx] > out[skinIdx + 1] && out[skinIdx + 1] > out[skinIdx + 2]);
+  assert.ok(out[skinIdx] < 245);
+
+  // Deep black stays rich black (not washed-out milky gray)
+  assert.ok(out[blackIdx] <= 20, `deep black washed out: ${out[blackIdx]}`);
+
+  // Overcast sky lifts bright and stays clean neutral (no yellow tint)
+  assert.ok(out[skyIdx] > buf[skyIdx] + 10);
+  assert.ok(Math.abs(out[skyIdx] - out[skyIdx + 2]) <= 8, 'overcast white sky should stay clean neutral');
+});
+
+test('natural_pro protects already-bright high-key beach photos from highlight clipping and yellowing whites', () => {
+  const w = 24;
+  const h = 24;
+  const buf = new Uint8ClampedArray(w * h * 4);
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const p = (y * w + x) * 4;
+      if (x < 8) {
+        // Already bright sunlit skin (matching user reference collages RGB ~ 232,180,144)
+        buf[p] = 232;
+        buf[p + 1] = 180;
+        buf[p + 2] = 144;
+      } else {
+        // Bright clean high-key beach sky / white sand
+        buf[p] = 236;
+        buf[p + 1] = 238;
+        buf[p + 2] = 240;
+      }
+      buf[p + 3] = 255;
+    }
+  }
+
+  const out = enhanceRgbaPixels(buf, w, h, getPresetParams('natural_pro'));
+  const skinIdx = (12 * w + 3) * 4;
+  const whiteIdx = (12 * w + 18) * 4;
+
+  // Already bright skin stays creamy & natural (never blows out to 255 flat white)
+  assert.ok(out[skinIdx] <= 248, `bright skin clipped: R=${out[skinIdx]}`);
+  assert.ok(out[skinIdx + 1] <= 215, `bright skin washed out: G=${out[skinIdx + 1]}`);
+
+  // High-key white background stays pure neutral airy white (zero yellow cast)
+  assert.ok(out[whiteIdx] >= 232 && out[whiteIdx] <= 253);
+  assert.ok(
+    Math.abs(out[whiteIdx] - out[whiteIdx + 2]) <= 6,
+    `bright neutral white yellowed: RGB=(${out[whiteIdx]},${out[whiteIdx + 1]},${out[whiteIdx + 2]})`
+  );
+});
+

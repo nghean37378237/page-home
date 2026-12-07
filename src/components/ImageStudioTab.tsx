@@ -32,11 +32,20 @@ import {
 } from './SaveImageConfirmModal';
 import {
   pickImageSaveTarget,
+  pickZipSaveTarget,
+  pickDirectorySaveTarget,
   writeBlobToPickedHandle,
+  triggerDirectBlobDownload,
   canvasToImageBlob,
   urlOrDataUrlToBlob,
   sanitizeImageFileName,
 } from '../utils/saveImageWithPicker';
+import {
+  buildBatchEntryFilename,
+  buildBatchZipFilename,
+  buildZipBlob,
+  ZipEntryInput,
+} from '../utils/zipBuilder';
 import {
   Image,
   Sparkles,
@@ -730,10 +739,40 @@ export function ImageStudioTab({
   const [multiFrameCircleOverrides, setMultiFrameCircleOverrides] = useState<
     Record<string, CircleSlotOverride>
   >({});
+  // Lưu vị trí căn chỉnh ảnh (pan/zoom/rotate) của từng mẫu trong B2 khi người dùng tinh chỉnh ở B3
+  const [multiFrameSlotTransforms, setMultiFrameSlotTransforms] = useState<
+    Record<string, Record<number, SlotTransform>>
+  >({});
+  const [activeGalleryOffsetKey, setActiveGalleryOffsetKey] = useState<string | null>(null);
+  // Trạng thái xuất & tải hàng loạt toàn bộ các mẫu trong B2 cùng 1 lúc
+  const [batchExportState, setBatchExportState] = useState<{
+    scope: 'post' | 'story' | 'all';
+    delivery: 'zip' | 'files';
+    current: number;
+    total: number;
+  } | null>(null);
   // Lưu vị trí & kích thước vòng tròn trên Bàn Chỉnh Sửa Lớn (key: slot.id)
   const [mainCircleOverrides, setMainCircleOverrides] = useState<
     Record<number, CircleSlotOverride>
   >({});
+
+  // Tự động đồng bộ lại vị trí ảnh (pan/zoom/rotate) từ Bàn Chỉnh Sửa Lớn về đúng mẫu thẻ trong B2
+  useEffect(() => {
+    if (!activeGalleryOffsetKey) return;
+    if (!activeGalleryOffsetKey.endsWith(`-${selectedPresetId}`)) return;
+    setMultiFrameSlotTransforms((prev) => {
+      if (Object.keys(slotTransforms).length === 0) {
+        if (!prev[activeGalleryOffsetKey]) return prev;
+        const next = { ...prev };
+        delete next[activeGalleryOffsetKey];
+        return next;
+      }
+      return {
+        ...prev,
+        [activeGalleryOffsetKey]: { ...slotTransforms },
+      };
+    });
+  }, [activeGalleryOffsetKey, selectedPresetId, slotTransforms]);
   // Chế độ kéo trên bàn chỉnh sửa lớn đối với ô tròn: 'move_circle' (di chuyển vị trí vòng tròn) hoặc 'pan_photo' (chỉnh tâm ảnh trong vòng tròn)
   const [circleDragMode, setCircleDragMode] = useState<'move_circle' | 'pan_photo'>('move_circle');
   const [activeCircleDragKey, setActiveCircleDragKey] = useState<string | null>(null);
@@ -3429,7 +3468,8 @@ export function ImageStudioTab({
     slotPhotos: Record<number, string>,
     mode: 'download' | 'copy',
     circleOverrides?: Record<number, CircleSlotOverride>,
-    storyCardKey?: string
+    storyCardKey?: string,
+    transforms?: Record<number, SlotTransform>
   ) => {
     try {
       const timeStr = new Date().toISOString().slice(0, 10);
@@ -3446,6 +3486,7 @@ export function ImageStudioTab({
         preset,
         ratio,
         slotPhotos,
+        transforms,
         circleOverrides,
         storyCardKey,
         exportRatioScale: 3,
@@ -3487,6 +3528,177 @@ export function ImageStudioTab({
       setTimeout(() => setExportNotice(null), 3500);
     } finally {
       setExportingPresetId(null);
+    }
+  };
+
+  // Tải TẤT CẢ các mẫu trong Bước 2 cùng 1 lúc (giữ nguyên toàn bộ vị trí ảnh & khung đã chọn)
+  const handleBatchDownloadGallery = async (
+    scope: 'post' | 'story' | 'all',
+    delivery: 'zip' | 'files' = 'zip'
+  ) => {
+    if (batchExportState || uploadedPhotos.length === 0) return;
+
+    const timeStr = new Date().toISOString().slice(0, 10);
+    interface BatchTarget {
+      fileName: string;
+      zipPath: string;
+      preset: CollagePreset;
+      ratio: RatioOption;
+      slotPhotos: Record<number, string>;
+      transforms?: Record<number, SlotTransform>;
+      circleOverrides?: Record<number, CircleSlotOverride>;
+      storyCardKey?: string;
+    }
+
+    const targets: BatchTarget[] = [];
+
+    if (scope === 'post' || scope === 'all') {
+      multiFrameVariations.forEach((item, idx) => {
+        const offsetKey = `post-${idx}-${item.preset.id}`;
+        const { variationSlots } = getFrameVariationSlotsAndIndices(offsetKey, item.preset, idx);
+        const circleSlot = item.preset.slots.find((s) => s.shape === 'circle');
+        const cardCircleOverride = multiFrameCircleOverrides[offsetKey];
+        const cardCircleMap: Record<number, CircleSlotOverride> | undefined =
+          circleSlot && cardCircleOverride ? { [circleSlot.id]: cardCircleOverride } : undefined;
+        const baseFile = buildBatchEntryFilename(idx + 1, item.preset.id, timeStr);
+        const zipPath =
+          scope === 'all'
+            ? buildBatchEntryFilename(idx + 1, item.preset.id, timeStr, 'Bai_Viet_3x4')
+            : baseFile;
+
+        targets.push({
+          fileName: baseFile,
+          zipPath,
+          preset: item.preset,
+          ratio: item.ratio,
+          slotPhotos: variationSlots,
+          transforms: multiFrameSlotTransforms[offsetKey],
+          circleOverrides: cardCircleMap,
+        });
+      });
+    }
+
+    if (scope === 'story' || scope === 'all') {
+      storyFrameVariations.forEach((item, idx) => {
+        const offsetKey = `story-${idx}-${item.preset.id}`;
+        const { variationSlots } = getFrameVariationSlotsAndIndices(
+          offsetKey,
+          item.preset,
+          idx + 8
+        );
+        const { adjustedSlots } = resolveStoryHeaderAndSlots(item.preset, offsetKey);
+        const circleSlot = adjustedSlots.find((s) => s.shape === 'circle');
+        const cardCircleOverride = multiFrameCircleOverrides[offsetKey];
+        const cardCircleMap: Record<number, CircleSlotOverride> | undefined =
+          circleSlot && cardCircleOverride ? { [circleSlot.id]: cardCircleOverride } : undefined;
+        const baseFile = buildBatchEntryFilename(idx + 1, `story_${item.preset.id}`, timeStr);
+        const zipPath =
+          scope === 'all'
+            ? buildBatchEntryFilename(idx + 1, item.preset.id, timeStr, 'Story_9x16')
+            : baseFile;
+
+        targets.push({
+          fileName: baseFile,
+          zipPath,
+          preset: item.preset,
+          ratio: item.ratio,
+          slotPhotos: variationSlots,
+          transforms: multiFrameSlotTransforms[offsetKey],
+          circleOverrides: cardCircleMap,
+          storyCardKey: offsetKey,
+        });
+      });
+    }
+
+    if (targets.length === 0) return;
+
+    const suggestedZipName = buildBatchZipFilename(scope, targets.length, timeStr);
+    let zipPickerResult: Awaited<ReturnType<typeof pickZipSaveTarget>> | null = null;
+    let dirPickerResult: Awaited<ReturnType<typeof pickDirectorySaveTarget>> | null = null;
+
+    if (delivery === 'zip') {
+      zipPickerResult = await pickZipSaveTarget(suggestedZipName);
+      if (zipPickerResult.status === 'cancelled') return;
+    } else {
+      dirPickerResult = await pickDirectorySaveTarget();
+      if (dirPickerResult.status === 'cancelled') return;
+    }
+
+    setBatchExportState({ scope, delivery, current: 0, total: targets.length });
+    setExportNotice(
+      `Đang xuất đồng loạt 0/${targets.length} mẫu ảnh ghép nét 2K (giữ nguyên vị trí đã chọn)...`
+    );
+
+    try {
+      const zipEntries: ZipEntryInput[] = [];
+      let savedCount = 0;
+
+      for (let i = 0; i < targets.length; i++) {
+        const target = targets[i];
+        setBatchExportState({ scope, delivery, current: i + 1, total: targets.length });
+        setExportNotice(
+          `Đang xuất mẫu ${i + 1}/${targets.length}: ${target.preset.name} (Nét 2K)...`
+        );
+        // Nhường main thread ngắn để thanh tiến trình cập nhật mượt mà
+        await new Promise((resolve) => window.setTimeout(resolve, 0));
+
+        const canvas = await generateCanvasForConfig({
+          preset: target.preset,
+          ratio: target.ratio,
+          slotPhotos: target.slotPhotos,
+          transforms: target.transforms,
+          circleOverrides: target.circleOverrides,
+          storyCardKey: target.storyCardKey,
+          exportRatioScale: 3,
+        });
+        const blob = await canvasToImageBlob(canvas, 'png', 1);
+
+        if (delivery === 'zip') {
+          const bytes = new Uint8Array(await blob.arrayBuffer());
+          zipEntries.push({ name: target.zipPath, data: bytes, lastModified: new Date() });
+          savedCount++;
+        } else if (dirPickerResult && dirPickerResult.status === 'picked') {
+          const fileHandle = await dirPickerResult.dirHandle.getFileHandle(target.fileName, {
+            create: true,
+          });
+          await writeBlobToPickedHandle(fileHandle, blob);
+          savedCount++;
+        } else {
+          triggerDirectBlobDownload(blob, target.fileName);
+          savedCount++;
+          if (i < targets.length - 1) {
+            await new Promise((resolve) => window.setTimeout(resolve, 220));
+          }
+        }
+      }
+
+      if (delivery === 'zip' && zipEntries.length > 0) {
+        const zipBlob = buildZipBlob(zipEntries);
+        if (zipPickerResult && zipPickerResult.status === 'picked') {
+          await writeBlobToPickedHandle(zipPickerResult.handle, zipBlob);
+          setExportNotice(
+            `Đã tải xong bộ ${savedCount} mẫu ảnh nét 2K vào "${zipPickerResult.handle.name}"!`
+          );
+        } else {
+          triggerDirectBlobDownload(zipBlob, suggestedZipName);
+          setExportNotice(
+            `Đã tải xong bộ ${savedCount} mẫu ảnh nét 2K (${suggestedZipName}) về máy!`
+          );
+        }
+      } else if (dirPickerResult && dirPickerResult.status === 'picked') {
+        setExportNotice(
+          `Đã lưu thẳng ${savedCount} ảnh PNG nét 2K vào thư mục "${dirPickerResult.dirHandle.name}"!`
+        );
+      } else {
+        setExportNotice(`Đã gửi tải về toàn bộ ${savedCount} ảnh PNG nét 2K!`);
+      }
+      setTimeout(() => setExportNotice(null), 5000);
+    } catch (err) {
+      console.error(err);
+      setExportNotice('Có lỗi khi xuất hàng loạt ảnh, vui lòng thử lại!');
+      setTimeout(() => setExportNotice(null), 4000);
+    } finally {
+      setBatchExportState(null);
     }
   };
 
@@ -4780,6 +4992,31 @@ export function ImageStudioTab({
                       <Shuffle className="w-3 h-3" />
                       <span>🎲 Đảo Ngẫu Nhiên Khung</span>
                     </button>
+
+                    <button
+                      type="button"
+                      id="btn-batch-download-all"
+                      disabled={Boolean(batchExportState)}
+                      onClick={() => void handleBatchDownloadGallery('all', 'zip')}
+                      className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-[11px] font-black cursor-pointer shadow-xs transition-all tabular-nums"
+                      title="Tải về toàn bộ tất cả các mẫu Bài Viết & Story cùng 1 lúc thành 1 file ZIP nét 2K (giữ nguyên vị trí đã chọn)"
+                    >
+                      {batchExportState?.scope === 'all' ? (
+                        <>
+                          <RefreshCw className="w-3 h-3 animate-spin" />
+                          <span>
+                            Đang tải {batchExportState.current}/{batchExportState.total}...
+                          </span>
+                        </>
+                      ) : (
+                        <>
+                          <Download className="w-3 h-3" />
+                          <span>
+                            Tải Tất Cả ({multiFrameVariations.length + storyFrameVariations.length} Mẫu)
+                          </span>
+                        </>
+                      )}
+                    </button>
                   </div>
                 </div>
 
@@ -4943,8 +5180,8 @@ export function ImageStudioTab({
                 {/* HÀNG 1: 10 MẪU KHUNG 3 ẢNH ĐA DẠNG CHO BÀI VIẾT (3:4)     */}
                 {/* ========================================================= */}
                 <div className="space-y-2">
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
                       <span className="px-2 py-0.5 rounded-md bg-rose-600 text-white text-[10px] font-black uppercase tracking-wide">
                         Hàng 1
                       </span>
@@ -4954,6 +5191,54 @@ export function ImageStudioTab({
                       <span className="px-2 py-0.5 rounded-md bg-rose-50 text-rose-700 border border-rose-200 text-[10px] font-bold font-mono">
                         Ưu tiên 100% khung 3 ảnh • 3:4 Nét 2K (1620×2160)
                       </span>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        id="btn-batch-download-post"
+                        disabled={Boolean(batchExportState)}
+                        onClick={() => void handleBatchDownloadGallery('post', 'zip')}
+                        className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 disabled:opacity-60 text-white text-[11px] font-black cursor-pointer shadow-xs transition-colors tabular-nums"
+                        title={`Tải cùng lúc toàn bộ ${multiFrameVariations.length} mẫu bài viết 3:4 nét 2K vào 1 file .ZIP (giữ nguyên toàn bộ vị trí ảnh đã chọn)`}
+                      >
+                        {batchExportState?.scope === 'post' && batchExportState.delivery === 'zip' ? (
+                          <>
+                            <RefreshCw className="w-3 h-3 animate-spin" />
+                            <span>
+                              Đang xuất {batchExportState.current}/{batchExportState.total}...
+                            </span>
+                          </>
+                        ) : (
+                          <>
+                            <Download className="w-3 h-3" />
+                            <span>Tải Tất Cả {multiFrameVariations.length} Mẫu (.ZIP)</span>
+                          </>
+                        )}
+                      </button>
+
+                      <button
+                        type="button"
+                        id="btn-batch-download-post-files"
+                        disabled={Boolean(batchExportState)}
+                        onClick={() => void handleBatchDownloadGallery('post', 'files')}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white hover:bg-rose-50 disabled:opacity-60 text-rose-700 border border-rose-300 text-[11px] font-extrabold cursor-pointer transition-colors tabular-nums"
+                        title={`Lưu rời từng ảnh PNG nét 2K cho cả ${multiFrameVariations.length} mẫu (chọn 1 thư mục để lưu thẳng nếu trình duyệt hỗ trợ)`}
+                      >
+                        {batchExportState?.scope === 'post' && batchExportState.delivery === 'files' ? (
+                          <>
+                            <RefreshCw className="w-3 h-3 animate-spin" />
+                            <span>
+                              Đang lưu {batchExportState.current}/{batchExportState.total}...
+                            </span>
+                          </>
+                        ) : (
+                          <>
+                            <Download className="w-3 h-3" />
+                            <span>Tải Rời {multiFrameVariations.length} Ảnh</span>
+                          </>
+                        )}
+                      </button>
                     </div>
                   </div>
 
@@ -5025,10 +5310,11 @@ export function ImageStudioTab({
                             <div
                               onClick={() => {
                                 if (suppressNextCardClickRef.current) return;
+                                setActiveGalleryOffsetKey(offsetKey);
                                 setSelectedPresetId(item.preset.id);
                                 setSelectedRatioId(item.ratio.id);
                                 setSlotAssignments(variationSlots);
-                                setSlotTransforms({});
+                                setSlotTransforms(multiFrameSlotTransforms[offsetKey] || {});
                                 setMainCircleOverrides(cardCircleMap);
                               }}
                               style={{
@@ -5052,6 +5338,7 @@ export function ImageStudioTab({
                                 );
                                 const isDraggingThisCircle =
                                   isCircle && activeCircleDragKey === offsetKey;
+                                const savedTransform = multiFrameSlotTransforms[offsetKey]?.[slot.id];
 
                                 return (
                                   <div
@@ -5101,6 +5388,13 @@ export function ImageStudioTab({
                                         src={photoSrc}
                                         alt=""
                                         draggable={false}
+                                        style={
+                                          savedTransform
+                                            ? {
+                                                transform: `scale(${savedTransform.scale || 1}) translate(${savedTransform.panX || 0}%, ${savedTransform.panY || 0}%) rotate(${savedTransform.rotate || 0}deg)`,
+                                              }
+                                            : undefined
+                                        }
                                         className="w-full h-full object-cover pointer-events-none select-none"
                                       />
                                     )}
@@ -5379,54 +5673,58 @@ export function ImageStudioTab({
                           </div>
 
                           {/* Nút Đảo ngẫu nhiên ảnh từ kho, Copy & Tải nhanh từng khung */}
-                          <div className="flex items-center justify-between gap-1 mt-1.5 pt-1 border-t border-slate-100">
+                          <div className="flex items-center gap-1 mt-1.5 pt-1 border-t border-slate-100 min-w-0">
                             <button
                               type="button"
                               onClick={() =>
                                 handleRandomizeSingleFrame(offsetKey, item.preset.slots.length)
                               }
-                              className="px-1.5 py-1 rounded-md bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 text-[9px] font-extrabold cursor-pointer flex items-center gap-0.5 shrink-0"
+                              className="px-1 py-1 rounded-md bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 text-[9px] font-extrabold cursor-pointer flex items-center gap-0.5 min-w-0 truncate"
                               title={`Đảo bộ ảnh ngẫu nhiên khác từ Kho Tự Ghép cho khung #${idx + 1} (Đang ghép ảnh: ${usedPhotoIndices.map((i) => `#${i + 1}`).join(', ')})`}
                             >
-                              <Shuffle className="w-2.5 h-2.5 text-emerald-700" />
-                              <span>{usedPhotoIndices.map((i) => `#${i + 1}`).join('•')}</span>
+                              <Shuffle className="w-2.5 h-2.5 text-emerald-700 shrink-0" />
+                              <span className="truncate">{usedPhotoIndices.map((i) => `#${i + 1}`).join('•')}</span>
                             </button>
 
                             <button
                               type="button"
-                              disabled={isBusy}
+                              disabled={isBusy || Boolean(batchExportState)}
                               onClick={() =>
                                 void handleQuickDownloadVariation(
                                   item.preset,
                                   item.ratio,
                                   variationSlots,
                                   'copy',
-                                  cardCircleMap
+                                  cardCircleMap,
+                                  undefined,
+                                  multiFrameSlotTransforms[offsetKey]
                                 )
                               }
-                              className="flex-1 py-1 px-1.5 rounded-md bg-slate-100 hover:bg-slate-200 text-slate-800 text-[10px] font-bold flex items-center justify-center gap-0.5 cursor-pointer"
+                              className="py-1 px-1.5 rounded-md bg-slate-100 hover:bg-slate-200 text-slate-800 text-[9.5px] font-bold flex items-center justify-center gap-0.5 cursor-pointer shrink-0"
                               title="Copy ảnh khung 3:4 này vào Clipboard"
                             >
-                              <Copy className="w-2.5 h-2.5" />
+                              <Copy className="w-2.5 h-2.5 shrink-0" />
                               <span>Copy</span>
                             </button>
 
                             <button
                               type="button"
-                              disabled={isBusy}
+                              disabled={isBusy || Boolean(batchExportState)}
                               onClick={() =>
                                 void handleQuickDownloadVariation(
                                   item.preset,
                                   item.ratio,
                                   variationSlots,
                                   'download',
-                                  cardCircleMap
+                                  cardCircleMap,
+                                  undefined,
+                                  multiFrameSlotTransforms[offsetKey]
                                 )
                               }
-                              className="flex-1 py-1 px-1.5 rounded-md bg-rose-600 hover:bg-rose-700 text-white text-[10px] font-bold flex items-center justify-center gap-0.5 cursor-pointer"
+                              className="py-1 px-1.5 rounded-md bg-rose-600 hover:bg-rose-700 text-white text-[9.5px] font-bold flex items-center justify-center gap-0.5 cursor-pointer shrink-0"
                               title="Tải ảnh PNG 3:4 khung này về máy"
                             >
-                              <Download className="w-2.5 h-2.5" />
+                              <Download className="w-2.5 h-2.5 shrink-0" />
                               <span>Tải</span>
                             </button>
                           </div>
@@ -5441,16 +5739,38 @@ export function ImageStudioTab({
                 {/* ========================================================= */}
                 <div className="space-y-2.5 pt-2 border-t border-rose-200/50">
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
                       <span className="px-2 py-0.5 rounded-md bg-indigo-600 text-white text-[10px] font-black uppercase tracking-wide">
                         Hàng 2
                       </span>
                       <span className="text-xs font-extrabold text-slate-800">
-                        5 Mẫu Ảnh Story Facebook / Reels
+                        {storyFrameVariations.length} Mẫu Ảnh Story Facebook / Reels
                       </span>
                       <span className="px-2 py-0.5 rounded-md bg-indigo-50 text-indigo-700 border border-indigo-200 text-[10px] font-bold font-mono">
                         Kích thước mặc định: 9:16 (1080×1920)
                       </span>
+                      <button
+                        type="button"
+                        id="btn-batch-download-story"
+                        disabled={Boolean(batchExportState)}
+                        onClick={() => void handleBatchDownloadGallery('story', 'zip')}
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white text-[10.5px] font-black cursor-pointer shadow-xs transition-colors tabular-nums"
+                        title={`Tải cùng lúc toàn bộ ${storyFrameVariations.length} mẫu Story 9:16 vào 1 file .ZIP`}
+                      >
+                        {batchExportState?.scope === 'story' ? (
+                          <>
+                            <RefreshCw className="w-3 h-3 animate-spin" />
+                            <span>
+                              Đang xuất {batchExportState.current}/{batchExportState.total}...
+                            </span>
+                          </>
+                        ) : (
+                          <>
+                            <Download className="w-3 h-3" />
+                            <span>Tải Tất Cả {storyFrameVariations.length} Story (.ZIP)</span>
+                          </>
+                        )}
+                      </button>
                     </div>
 
                     {/* Thanh nhập & tùy chỉnh nhanh Chữ 2 Dòng (Đen + Đỏ) Phần Trắng Phía Trên cho các mẫu Story */}
@@ -5638,10 +5958,11 @@ export function ImageStudioTab({
                             <div
                               onClick={() => {
                                 if (suppressNextCardClickRef.current) return;
+                                setActiveGalleryOffsetKey(offsetKey);
                                 setSelectedPresetId(item.preset.id);
                                 setSelectedRatioId('9:16');
                                 setSlotAssignments(variationSlots);
-                                setSlotTransforms({});
+                                setSlotTransforms(multiFrameSlotTransforms[offsetKey] || {});
                                 setMainCircleOverrides(cardCircleMap);
                               }}
                               style={{
@@ -5785,6 +6106,13 @@ export function ImageStudioTab({
                                         src={photoSrc}
                                         alt=""
                                         draggable={false}
+                                        style={
+                                          multiFrameSlotTransforms[offsetKey]?.[slot.id]
+                                            ? {
+                                                transform: `scale(${multiFrameSlotTransforms[offsetKey][slot.id].scale || 1}) translate(${multiFrameSlotTransforms[offsetKey][slot.id].panX || 0}%, ${multiFrameSlotTransforms[offsetKey][slot.id].panY || 0}%) rotate(${multiFrameSlotTransforms[offsetKey][slot.id].rotate || 0}deg)`,
+                                              }
+                                            : undefined
+                                        }
                                         className="w-full h-full object-cover pointer-events-none select-none"
                                       />
                                     )}
@@ -6029,7 +6357,7 @@ export function ImageStudioTab({
 
                             <button
                               type="button"
-                              disabled={isBusy}
+                              disabled={isBusy || Boolean(batchExportState)}
                               onClick={() =>
                                 void handleQuickDownloadVariation(
                                   item.preset,
@@ -6037,7 +6365,8 @@ export function ImageStudioTab({
                                   variationSlots,
                                   'copy',
                                   cardCircleMap,
-                                  offsetKey
+                                  offsetKey,
+                                  multiFrameSlotTransforms[offsetKey]
                                 )
                               }
                               className="flex-1 py-1 px-1.5 rounded-md bg-slate-100 hover:bg-slate-200 text-slate-800 text-[10px] font-bold flex items-center justify-center gap-0.5 cursor-pointer"
@@ -6049,7 +6378,7 @@ export function ImageStudioTab({
 
                             <button
                               type="button"
-                              disabled={isBusy}
+                              disabled={isBusy || Boolean(batchExportState)}
                               onClick={() =>
                                 void handleQuickDownloadVariation(
                                   item.preset,
@@ -6057,7 +6386,8 @@ export function ImageStudioTab({
                                   variationSlots,
                                   'download',
                                   cardCircleMap,
-                                  offsetKey
+                                  offsetKey,
+                                  multiFrameSlotTransforms[offsetKey]
                                 )
                               }
                               className="flex-1 py-1 px-1.5 rounded-md bg-indigo-600 hover:bg-indigo-700 text-white text-[10px] font-bold flex items-center justify-center gap-0.5 cursor-pointer"

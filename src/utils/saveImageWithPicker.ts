@@ -123,3 +123,80 @@ export function triggerDirectBlobDownload(blob: Blob, fileName: string): void {
   link.remove();
   setTimeout(() => URL.revokeObjectURL(objectUrl), 1500);
 }
+
+export async function pickZipSaveTarget(
+  suggestedZipName: string
+): Promise<SavePickerTargetResult> {
+  const safeName = suggestedZipName.toLowerCase().endsWith('.zip')
+    ? suggestedZipName
+    : `${suggestedZipName}.zip`;
+  const pickerFn =
+    typeof window !== 'undefined'
+      ? (window as unknown as { showSaveFilePicker?: (opts: unknown) => Promise<FileSystemFileHandleLike> })
+          .showSaveFilePicker
+      : undefined;
+
+  if (typeof pickerFn !== 'function') {
+    return { status: 'unsupported' };
+  }
+
+  try {
+    const handle = await pickerFn({
+      id: 'celeb24h-batch-zip-export',
+      suggestedName: safeName,
+      types: [
+        {
+          description: 'Tệp nén ZIP chứa bộ ảnh ghép 2K',
+          accept: { 'application/zip': ['.zip'] },
+        },
+      ],
+    });
+    return { status: 'picked', handle };
+  } catch (err: unknown) {
+    const errName = err instanceof Error ? err.name : '';
+    if (errName === 'AbortError') {
+      return { status: 'cancelled' };
+    }
+    return { status: 'unsupported' };
+  }
+}
+
+export interface FileSystemDirectoryHandleLike {
+  name: string;
+  getFileHandle: (name: string, options?: { create?: boolean }) => Promise<FileSystemFileHandleLike>;
+}
+
+export type DirectoryPickerResult =
+  | { status: 'picked'; dirHandle: FileSystemDirectoryHandleLike }
+  | { status: 'cancelled' }
+  | { status: 'unsupported' };
+
+export async function pickDirectorySaveTarget(): Promise<DirectoryPickerResult> {
+  const pickerFn =
+    typeof window !== 'undefined'
+      ? (
+          window as unknown as {
+            showDirectoryPicker?: (opts?: unknown) => Promise<FileSystemDirectoryHandleLike>;
+          }
+        ).showDirectoryPicker
+      : undefined;
+
+  if (typeof pickerFn !== 'function') {
+    return { status: 'unsupported' };
+  }
+
+  try {
+    const dirHandle = await pickerFn({
+      id: 'celeb24h-batch-folder-export',
+      mode: 'readwrite',
+    });
+    return { status: 'picked', dirHandle };
+  } catch (err: unknown) {
+    const errName = err instanceof Error ? err.name : '';
+    if (errName === 'AbortError') {
+      return { status: 'cancelled' };
+    }
+    return { status: 'unsupported' };
+  }
+}
+
