@@ -54,6 +54,7 @@ import {
   isImageDataUrl,
 } from '../utils/videoFramePicker';
 import { formatStoryHtmlWithAiryBreaks } from '../utils/storyParagraphFormatter';
+import { isGenericOrWeakStoryTitle } from '../utils/storyTitleHelper';
 
 interface MoviesWpCategoryItem {
   id: number;
@@ -307,6 +308,7 @@ export const MoviesHd4kStoryTab: React.FC<MoviesHd4kStoryTabProps> = ({
   const [chapterCount, setChapterCount] = useState<number>(4);
   const [aiLanguage, setAiLanguage] = useState<'en' | 'vi'>('en');
   const [aiLoading, setAiLoading] = useState(false);
+  const [generatingTitle, setGeneratingTitle] = useState(false);
   const [extractingSource, setExtractingSource] = useState(false);
   const [searchingImages, setSearchingImages] = useState(false);
 
@@ -369,17 +371,29 @@ export const MoviesHd4kStoryTab: React.FC<MoviesHd4kStoryTabProps> = ({
           }
 
           // Automatically pick 1 real in-video frame as the post Featured Image for each new video
-          if (pickedFrameUrl && lastAutoFramedVideoKeyRef.current !== videoKey) {
+          // and clear stale title/slug/postId from any previous story so each video gets its own title
+          if (lastAutoFramedVideoKeyRef.current !== videoKey) {
+            const hadPreviousVideo = Boolean(lastAutoFramedVideoKeyRef.current);
             lastAutoFramedVideoKeyRef.current = videoKey;
-            setFeaturedImageUrl(pickedFrameUrl);
-            setFeaturedImageBase64(isImageDataUrl(pickedFrameUrl) ? pickedFrameUrl : '');
-            setFeaturedMediaId(0);
-            setFeaturedImageAlt(
-              String(data.video.title || '') ||
-                (parsedShortVideo.platform === 'tiktok'
-                  ? 'Ảnh cắt từ video TikTok'
-                  : 'Ảnh cắt từ video YouTube Shorts')
-            );
+            if (hadPreviousVideo || isGenericOrWeakStoryTitle(title)) {
+              setEditingPostId(undefined);
+              setPublishedResult(null);
+              setTitle('');
+              setSlug('');
+              setAutoSlug(true);
+              setYoutubePlotSummary('');
+            }
+            if (pickedFrameUrl) {
+              setFeaturedImageUrl(pickedFrameUrl);
+              setFeaturedImageBase64(isImageDataUrl(pickedFrameUrl) ? pickedFrameUrl : '');
+              setFeaturedMediaId(0);
+              setFeaturedImageAlt(
+                String(data.video.title || '') ||
+                  (parsedShortVideo.platform === 'tiktok'
+                    ? 'Ảnh cắt từ video TikTok'
+                    : 'Ảnh cắt từ video YouTube Shorts')
+              );
+            }
           }
         }
       } catch {
@@ -1089,6 +1103,17 @@ export const MoviesHd4kStoryTab: React.FC<MoviesHd4kStoryTabProps> = ({
         .map((c) => c.name)
         .join(', ');
 
+      // Every new story (from_youtube / from_idea / from_url) must get its OWN fresh title, slug & WP post
+      const isFreshStoryGeneration = isUsingShortVideo || aiMode !== 'rewrite_draft';
+      const previousTitleSnapshot = title.trim();
+      if (isFreshStoryGeneration) {
+        setEditingPostId(undefined);
+        setPublishedResult(null);
+        setTitle('');
+        setSlug('');
+        setAutoSlug(true);
+      }
+
       // For a fresh Short Video generation, keep the already-extracted video frame if present;
       // otherwise let the server pick a real in-video frame automatically.
       const currentFrameBelongsToActiveVideo = Boolean(
@@ -1096,8 +1121,11 @@ export const MoviesHd4kStoryTab: React.FC<MoviesHd4kStoryTabProps> = ({
           featuredImageUrl &&
           youtubePreviewMeta?.videoFrames?.some((f) => f.url === featuredImageUrl)
       );
-      let lockedTitle = isUsingShortVideo ? '' : title.trim() || '';
-      let lockedSlug = isUsingShortVideo ? '' : slug.trim() || '';
+      let lockedTitle =
+        !isFreshStoryGeneration && previousTitleSnapshot && !isGenericOrWeakStoryTitle(previousTitleSnapshot)
+          ? previousTitleSnapshot
+          : '';
+      let lockedSlug = !isFreshStoryGeneration && lockedTitle ? slug.trim() || '' : '';
       let lockedCoverUrl = isUsingShortVideo
         ? currentFrameBelongsToActiveVideo || Boolean(featuredImageBase64)
           ? featuredImageUrl
@@ -1157,6 +1185,7 @@ export const MoviesHd4kStoryTab: React.FC<MoviesHd4kStoryTabProps> = ({
             categoryName: catNames || 'Story',
             keyword: aiKeyword.trim() || undefined,
             existingTitle: lockedTitle || undefined,
+            avoidTitle: batchStart === 1 && !lockedTitle && previousTitleSnapshot ? previousTitleSnapshot : undefined,
             existingContent: batchStart === 1 && aiMode === 'rewrite_draft' ? content : undefined,
             existingImages: lockedImages,
           }),
@@ -1203,12 +1232,12 @@ export const MoviesHd4kStoryTab: React.FC<MoviesHd4kStoryTabProps> = ({
             }));
           }
           if (data.title) {
-            lockedTitle = String(data.title);
+            lockedTitle = String(data.title).trim();
             setTitle(lockedTitle);
           }
-          if (data.slug) {
-            lockedSlug = String(data.slug);
-            setAutoSlug(false);
+          if (data.slug || lockedTitle) {
+            lockedSlug = String(data.slug || slugifyStoryText(lockedTitle));
+            setAutoSlug(true);
             setSlug(lockedSlug);
           }
           if (data.excerpt) setExcerpt(String(data.excerpt));
@@ -1270,6 +1299,72 @@ export const MoviesHd4kStoryTab: React.FC<MoviesHd4kStoryTabProps> = ({
     } finally {
       setAiLoading(false);
       setPublishProgress(null);
+    }
+  };
+
+  const handleGenerateTitleOnly = async () => {
+    const combinedStoryText =
+      storyChapters.length > 0
+        ? storyChapters
+            .map((ch, idx) => (idx === activeChapterIndex ? content : ch.contentHtml))
+            .join('\n')
+        : content;
+
+    if (
+      !stripTagsPlain(combinedStoryText) &&
+      !aiTopic.trim() &&
+      !youtubePlotSummary.trim() &&
+      !youtubePreviewMeta?.title
+    ) {
+      setNotice({
+        type: 'error',
+        message: 'Hãy nhập nội dung truyện, ý tưởng hoặc dán link video trước để AI đặt tiêu đề riêng cho truyện.',
+      });
+      return;
+    }
+
+    setGeneratingTitle(true);
+    setNotice(null);
+    try {
+      const res = await fetch('/api/movieshd4k-publish', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'generate_title',
+          content: combinedStoryText,
+          topic: aiTopic,
+          videoPlotSummary: youtubePlotSummary,
+          videoTitle: youtubePreviewMeta?.title || '',
+          currentTitle: title.trim(),
+          language: aiLanguage,
+          storyStyle,
+        }),
+      });
+      const data = await parseJsonSafe(res);
+      if (!res.ok || !data?.ok || !data.title) {
+        throw new Error(data?.error || 'Không thể tạo tiêu đề truyện mới');
+      }
+      const nextTitle = String(data.title).trim();
+      const nextSlug = String(data.slug || slugifyStoryText(nextTitle));
+      setTitle(nextTitle);
+      setSlug(nextSlug);
+      setAutoSlug(true);
+      if (storyChapters.length > 0 && nextSlug) {
+        setStoryChapters((prev) =>
+          prev.map((ch) => ({
+            ...ch,
+            slug: ch.chapterNumber === 1 ? nextSlug : `${nextSlug}-chuong-${ch.chapterNumber}`,
+          }))
+        );
+      }
+      setNotice({
+        type: 'success',
+        message: `Đã đặt tiêu đề mới riêng cho câu chuyện: "${nextTitle}"`,
+      });
+    } catch (err: any) {
+      setNotice({ type: 'error', message: err?.message || 'Lỗi khi đặt tiêu đề tự động' });
+    } finally {
+      setGeneratingTitle(false);
     }
   };
 
@@ -1513,11 +1608,6 @@ export const MoviesHd4kStoryTab: React.FC<MoviesHd4kStoryTabProps> = ({
   };
 
   const handlePublishStory = async () => {
-    if (!title.trim()) {
-      setNotice({ type: 'error', message: 'Vui lòng nhập tiêu đề truyện.' });
-      return;
-    }
-
     const activeSyncedChapters = storyChapters.map((ch, idx) =>
       idx === activeChapterIndex
         ? { ...ch, contentHtml: content, wordCount: countPlainWords(content) }
@@ -1537,6 +1627,47 @@ export const MoviesHd4kStoryTab: React.FC<MoviesHd4kStoryTabProps> = ({
     setPublishProgress(null);
 
     try {
+      // Nếu tiêu đề còn trống hoặc là tiêu đề chung chung mặc định -> tự động đặt tiêu đề riêng cho câu chuyện trước khi đăng
+      let resolvedTitle = title.trim();
+      let resolvedSlug = slug.trim();
+      if (!resolvedTitle || isGenericOrWeakStoryTitle(resolvedTitle)) {
+        setPublishProgress('Đang tự động đặt tiêu đề riêng cho câu chuyện trước khi xuất bản...');
+        try {
+          const titleRes = await fetch('/api/movieshd4k-publish', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              action: 'generate_title',
+              content: mainChapterContent,
+              topic: aiTopic,
+              videoPlotSummary: youtubePlotSummary,
+              videoTitle: youtubePreviewMeta?.title || '',
+              currentTitle: resolvedTitle,
+              language: aiLanguage,
+              storyStyle,
+            }),
+          });
+          const titleData = await parseJsonSafe(titleRes);
+          if (titleRes.ok && titleData?.ok && titleData.title) {
+            resolvedTitle = String(titleData.title).trim();
+            resolvedSlug = String(titleData.slug || slugifyStoryText(resolvedTitle));
+            setTitle(resolvedTitle);
+            setSlug(resolvedSlug);
+            setAutoSlug(true);
+          }
+        } catch {
+          // Will validate resolvedTitle below
+        }
+      }
+
+      if (!resolvedTitle) {
+        setNotice({ type: 'error', message: 'Vui lòng nhập tiêu đề truyện.' });
+        return;
+      }
+      if (!resolvedSlug) {
+        resolvedSlug = slugifyStoryText(resolvedTitle);
+      }
+
       const tags = tagsInput
         .split(',')
         .map((t) => t.trim())
@@ -1602,17 +1733,17 @@ export const MoviesHd4kStoryTab: React.FC<MoviesHd4kStoryTabProps> = ({
           action: 'publish',
           postId: editingPostId,
           postType,
-          title: title.trim(),
+          title: resolvedTitle,
           content: finalMainHtml,
           excerpt: excerpt.trim(),
-          slug: slug.trim() || slugifyStoryText(title),
+          slug: resolvedSlug,
           status: publishStatus,
           categories: selectedCategories.length > 0 ? selectedCategories : [12],
           genres: selectedGenres,
           tags,
           employeeCode: selectedEmployeeCode,
           featuredMediaId: sharedMediaId || undefined,
-          featuredImageAlt: featuredImageAlt || title,
+          featuredImageAlt: featuredImageAlt || resolvedTitle,
           targetMode: targetConfig.targetMode,
           customWpUrl: targetConfig.customWpUrl,
           customWpUser: targetConfig.customWpUser,
@@ -1672,9 +1803,9 @@ export const MoviesHd4kStoryTab: React.FC<MoviesHd4kStoryTabProps> = ({
               storyId: mainStoryId,
               chapterNumber: ch.chapterNumber,
               postType,
-              storyTitle: title.trim(),
+              storyTitle: resolvedTitle,
               chapterHeading: ch.heading,
-              slug: ch.slug || slugifyStoryText(`${title}-chuong-${ch.chapterNumber}`),
+              slug: `${resolvedSlug}-chuong-${ch.chapterNumber}`,
               contentHtml: chBaseHtml,
               excerpt: ch.excerpt || '',
               status: publishStatus,
@@ -2681,13 +2812,27 @@ export const MoviesHd4kStoryTab: React.FC<MoviesHd4kStoryTabProps> = ({
               <div className="p-4 space-y-3">
                 {/* Tiêu đề & Slug */}
                 <div className="space-y-2">
-                  <input
-                    type="text"
-                    value={title}
-                    onChange={(e) => setTitle(e.target.value)}
-                    placeholder="Tiêu đề truyện cuốn hút (Ví dụ: He Worked as a Janitor for 20 Years Until His Daughter Discovered the Truth...)"
-                    className="w-full px-3.5 py-2.5 text-sm font-bold rounded-lg border border-slate-300 text-slate-900 focus:outline-hidden focus:ring-2 focus:ring-indigo-500"
-                  />
+                  <div className="flex flex-col sm:flex-row gap-2">
+                    <input
+                      type="text"
+                      value={title}
+                      onChange={(e) => setTitle(e.target.value)}
+                      data-testid="story-title-input"
+                      placeholder="Tiêu đề truyện cuốn hút (AI tự đặt riêng cho từng câu chuyện hoặc tự nhập...)"
+                      className="flex-1 min-w-0 px-3.5 py-2.5 text-sm font-bold rounded-lg border border-slate-300 text-slate-900 focus:outline-hidden focus:ring-2 focus:ring-indigo-500"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => void handleGenerateTitleOnly()}
+                      disabled={generatingTitle || aiLoading}
+                      aria-label="AI tự đặt tiêu đề cho câu chuyện"
+                      title="AI đọc nội dung câu chuyện này và tự đặt 1 tiêu đề mới thật cuốn hút"
+                      className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 rounded-lg bg-indigo-50 hover:bg-indigo-100 disabled:opacity-60 text-indigo-800 border border-indigo-200 text-xs font-bold whitespace-nowrap cursor-pointer transition-colors shrink-0"
+                    >
+                      <Sparkles className={`w-3.5 h-3.5 ${generatingTitle ? 'animate-spin' : ''}`} />
+                      <span>{generatingTitle ? 'Đang đặt tiêu đề...' : 'AI Đặt Tiêu Đề'}</span>
+                    </button>
+                  </div>
 
                   <div className="flex flex-wrap items-center gap-2 text-xs">
                     <span className="text-slate-500 font-medium">Slug:</span>

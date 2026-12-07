@@ -24,6 +24,7 @@ import {
   publishStoryToMoviesHd4k,
   uploadMediaToMoviesHd4k,
   generateStoryArticleWithAi,
+  generateStoryTitleWithAi,
   fetchShortVideoContext,
   publishLinkedNpChapterOnMoviesHd4k,
   linkChaptersContentOnMoviesHd4k,
@@ -755,6 +756,20 @@ async function startServer() {
         return;
       }
 
+      if (action === 'generate_title') {
+        const result = await generateStoryTitleWithAi({
+          content: body.content ? String(body.content) : '',
+          topic: body.topic ? String(body.topic) : '',
+          videoPlotSummary: body.videoPlotSummary ? String(body.videoPlotSummary) : '',
+          videoTitle: body.videoTitle ? String(body.videoTitle) : '',
+          currentTitle: body.currentTitle ? String(body.currentTitle) : '',
+          language: body.language === 'vi' ? 'vi' : 'en',
+          storyStyle: body.storyStyle || 'emotional_drama',
+        });
+        res.json(result);
+        return;
+      }
+
       if (action === 'ai_story' || action === 'ai_write') {
         const result = await generateStoryArticleWithAi({
           topic: String(body.topic || ''),
@@ -775,6 +790,7 @@ async function startServer() {
           categoryName: body.categoryName ? String(body.categoryName) : undefined,
           keyword: body.keyword ? String(body.keyword) : undefined,
           existingTitle: body.existingTitle ? String(body.existingTitle) : undefined,
+          avoidTitle: body.avoidTitle ? String(body.avoidTitle) : undefined,
           existingContent: body.existingContent ? String(body.existingContent) : undefined,
           existingImages: Array.isArray(body.existingImages) ? body.existingImages : undefined,
         });

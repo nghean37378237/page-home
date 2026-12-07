@@ -34,6 +34,11 @@ import {
   formatFrameTimestamp,
 } from '../utils/videoFramePicker';
 import { splitStoryIntoAiryParagraphs } from '../utils/storyParagraphFormatter';
+import {
+  sanitizeStoryTitle,
+  isGenericOrWeakStoryTitle,
+  deriveFallbackStoryTitle,
+} from '../utils/storyTitleHelper';
 
 const execFileAsync = promisify(execFile);
 
@@ -1288,6 +1293,7 @@ export interface StoryGenerateParams {
   categoryName?: string;
   keyword?: string;
   existingTitle?: string;
+  avoidTitle?: string;
   existingContent?: string;
   existingImages?: { url: string; alt?: string; isFeatured?: boolean; isExternal?: boolean }[];
 }
@@ -1427,7 +1433,15 @@ function buildFallbackMultiChapterStory(params: {
   const startCh = Math.max(1, Math.min(count, params.batchStartChapter || 1));
   const endCh = Math.max(startCh, Math.min(count, params.batchEndChapter || count));
   const chunkSize = Math.max(1, Math.ceil(sentences.length / count));
-  const finalTitle = params.title || (isVi ? 'Câu chuyện đặc biệt hôm nay' : 'A Story Worth Remembering');
+  const cleanedIncomingTitle = sanitizeStoryTitle(params.title || '', 110);
+  const finalTitle =
+    cleanedIncomingTitle && !isGenericOrWeakStoryTitle(cleanedIncomingTitle)
+      ? cleanedIncomingTitle
+      : deriveFallbackStoryTitle({
+          sourceText: cleanText,
+          videoTitle: params.title,
+          language: params.language,
+        });
   const baseSlug = params.existingSlug || slugifyStory(finalTitle) || `story-${Date.now()}`;
 
   const viArcLabels = [
@@ -1578,7 +1592,11 @@ export async function generateStoryArticleWithAi(params: StoryGenerateParams): P
   const batchTotal = batchEnd - batchStart + 1;
   const isContinuationBatch = batchStart > 1;
 
-  let sourceTitle = (params.existingTitle || '').trim();
+  const rawIncomingTitle = (params.existingTitle || '').trim();
+  const canReuseExistingTitle =
+    isContinuationBatch ||
+    (params.mode === 'rewrite_draft' && Boolean(rawIncomingTitle) && !isGenericOrWeakStoryTitle(rawIncomingTitle));
+  let sourceTitle = canReuseExistingTitle ? rawIncomingTitle : '';
   let sourceText = stripHtmlTags(params.existingContent || '');
   let candidateImages: { url: string; alt: string; isFeatured?: boolean; isExternal?: boolean }[] =
     Array.isArray(params.existingImages)
@@ -1746,7 +1764,12 @@ export async function generateStoryArticleWithAi(params: StoryGenerateParams): P
       ? `Verified Storyline Extracted From The ${platformLabelEn} Video (stay 100% faithful to this plot):\n${params.videoPlotSummary.slice(0, 2500)}`
       : '',
     params.topic ? `User Premise / Additional Direction:\n${params.topic.trim()}` : '',
-    !shortVideoContext?.title && sourceTitle ? `Story Title:\n${sourceTitle}` : '',
+    !shortVideoContext?.title && sourceTitle && isContinuationBatch
+      ? `Locked Series Title (keep this exact title for continuation chapters):\n${sourceTitle}`
+      : '',
+    !isContinuationBatch && params.avoidTitle?.trim()
+      ? `Previous Story Title (DO NOT reuse or repeat this title — invent a completely new title for THIS story):\n${params.avoidTitle.trim()}`
+      : '',
     !shortVideoContext?.description && sourceText ? `Reference Facts / Story Material:\n${sourceText.slice(0, 10000)}` : '',
     params.previousStoryContext
       ? `Previous Chapters Continuity (Continue DIRECTLY from this plot point, do NOT repeat events already told):\n${params.previousStoryContext.slice(0, 4000)}`
@@ -1769,8 +1792,8 @@ export async function generateStoryArticleWithAi(params: StoryGenerateParams): P
 
   const shortVideoFidelityInstruction = isShortVideoMode
     ? language === 'vi'
-      ? `\n7. CHUYỂN THỂ TỪ VIDEO ${platformLabelVi.toUpperCase()}: Bạn PHẢI xem kỹ toàn bộ hình ảnh, hành động, biểu cảm nhân vật, phụ đề/chữ hiển thị trên màn hình, lời thoại / lời dẫn và cú twist cuối cùng trong video ${platformLabelVi} đính kèm (lưu ý: tiêu đề/hashtag đăng kèm có thể rất chung chung, cốt truyện thật nằm trong hình ảnh & âm thanh của video). Chuyển thể TRUNG THỰC 100% cốt truyện, nhân vật, bối cảnh và kết cục của video đó thành bộ truyện ${chapterCount} chương sống động, giàu cảm xúc (mở rộng chiều sâu tâm lý và chi tiết điện ảnh nhưng tuyệt đối KHÔNG bịa ra một câu chuyện khác không liên quan đến video). Đồng thời điền trường "videoPlotSummary" (3–5 câu ngắn tóm tắt đúng diễn biến thực tế trong video).`
-      : `\n7. ${platformLabelEn.toUpperCase()} SHORT VIDEO ADAPTATION: Watch and listen carefully to the ENTIRE attached ${platformLabelEn} video—every visual scene, character appearance and expression, action, on-screen caption/subtitle, spoken dialogue/narration, and ending twist (note: social captions/hashtags may be generic, so prioritize what actually happens in the video visuals and audio). Faithfully adapt THAT exact storyline, characters, setting, and resolution into the ${chapterCount}-chapter serialized story (expanding emotional depth, sensory detail, and pacing cinematically without inventing an unrelated story). Also populate "videoPlotSummary" with a clear 3–5 sentence summary of what actually happens in the video.`
+      ? `\n8. CHUYỂN THỂ TỪ VIDEO ${platformLabelVi.toUpperCase()}: Bạn PHẢI xem kỹ toàn bộ hình ảnh, hành động, biểu cảm nhân vật, phụ đề/chữ hiển thị trên màn hình, lời thoại / lời dẫn và cú twist cuối cùng trong video ${platformLabelVi} đính kèm (lưu ý: tiêu đề/hashtag đăng kèm có thể rất chung chung, cốt truyện thật nằm trong hình ảnh & âm thanh của video). Chuyển thể TRUNG THỰC 100% cốt truyện, nhân vật, bối cảnh và kết cục của video đó thành bộ truyện ${chapterCount} chương sống động, giàu cảm xúc (mở rộng chiều sâu tâm lý và chi tiết điện ảnh nhưng tuyệt đối KHÔNG bịa ra một câu chuyện khác không liên quan đến video). Đồng thời điền trường "videoPlotSummary" (3–5 câu ngắn tóm tắt đúng diễn biến thực tế trong video).`
+      : `\n8. ${platformLabelEn.toUpperCase()} SHORT VIDEO ADAPTATION: Watch and listen carefully to the ENTIRE attached ${platformLabelEn} video—every visual scene, character appearance and expression, action, on-screen caption/subtitle, spoken dialogue/narration, and ending twist (note: social captions/hashtags may be generic, so prioritize what actually happens in the video visuals and audio). Faithfully adapt THAT exact storyline, characters, setting, and resolution into the ${chapterCount}-chapter serialized story (expanding emotional depth, sensory detail, and pacing cinematically without inventing an unrelated story). Also populate "videoPlotSummary" with a clear 3–5 sentence summary of what actually happens in the video.`
     : '';
 
   const systemInstruction =
@@ -1784,8 +1807,9 @@ Nhiệm vụ hiện tại: Sáng tác ĐÚNG ${batchTotal} chương (từ Chươ
    - MỖI câu thoại trong ngoặc kép ("...") PHẢI là 1 phần tử riêng biệt trong "paragraphs" (chỉ giữ nhãn người nói ngay sát câu thoại như: "Anh biết rồi," cô thì thầm.). Tuyệt đối KHÔNG gộp lời thoại chung với đoạn miêu tả trước hoặc sau nó.
    - MỖI hành động ngắn, ánh mắt, khoảng lặng, cú sốc hoặc câu nhấn mạnh cảm xúc PHẢI đứng riêng thành 1 đoạn ngắn 1 câu (3–12 từ, ví dụ: "Cô dừng lại.", "Bức ảnh của cha cô.", "Ánh mắt anh lạnh băng.").
    - Các đoạn miêu tả tối đa 1–2 câu ngắn (10–28 từ, 1–3 dòng), tuyệt đối KHÔNG viết khối văn dày 4–6 dòng.
-5. Số thứ tự chapterNumber trong JSON phải đánh đúng từ ${batchStart} đến ${batchEnd}.
-6. Phong cách: ${styleGuide}. Góc nhìn: ${povInstruction}.${shortVideoFidelityInstruction}`
+5. TIÊU ĐỀ RIÊNG ĐỘC NHẤT CHO CÂU CHUYỆN (BẮT BUỘC): Trường "title" PHẢI là 1 tiêu đề truyện hoàn chỉnh, lôi cuốn, gợi tò mò, gắn chặt với đúng nhân vật, biến cố và cú twist CỦA RIÊNG câu chuyện này (gọn súc tích 8–16 từ, dưới 105 ký tự, không emoji, không #hashtag, kết thúc trọn vẹn ý nghĩa). TUYỆT ĐỐI KHÔNG dùng tiêu đề chung chung như "Câu chuyện đặc biệt hôm nay" hay lặp lại tiêu đề của truyện khác.
+6. Số thứ tự chapterNumber trong JSON phải đánh đúng từ ${batchStart} đến ${batchEnd}.
+7. Phong cách: ${styleGuide}. Góc nhìn: ${povInstruction}.${shortVideoFidelityInstruction}`
       : `You are a professional serialized fiction author writing multi-chapter stories for https://movieshd4k.com/.
 Current assignment: Write EXACTLY ${batchTotal} connected chapters (Chapters ${batchStart} through ${batchEnd} of a ${chapterCount}-chapter series):
 1. ${batchStart === 1 ? 'CHAPTER 1 IS THE MAIN STORY CONTENT: Hook readers immediately, introduce core characters, setting, and central conflict, ending on a cliffhanger leading into Chapter 2.' : `CHAPTERS ${batchStart}..${batchEnd}: Continue DIRECTLY from Chapter ${batchStart - 1} with fresh escalating events, vivid dialogue, and zero repetition.`}
@@ -1795,13 +1819,14 @@ Current assignment: Write EXACTLY ${batchTotal} connected chapters (Chapters ${b
    - EVERY spoken dialogue line ("...") MUST be its OWN standalone item in "paragraphs" (keeping only its immediate speaker tag like: "He knew," she whispered.). NEVER bundle dialogue inside a narrative paragraph before or after it.
    - EVERY short dramatic beat, reaction, pause, gaze, or emotional reveal MUST stand alone as a punchy 1-sentence paragraph (3–12 words, e.g., "Her father's picture.", "Ryan had broken it.", "She stopped.", "Amanda looked up.").
    - Descriptive narrative paragraphs stay crisp at 1–2 short sentences max (~10–28 words, 1–3 lines). NEVER write dense 4+ line walls of text.
-5. Set chapterNumber in JSON cleanly from ${batchStart} to ${batchEnd}.
-6. Style: ${styleGuide}. POV: ${povInstruction}.${shortVideoFidelityInstruction}`;
+5. UNIQUE STORY-SPECIFIC TITLE (MANDATORY): Field "title" MUST be a brand-new, gripping, complete serialized-story headline tailored specifically to THIS story's characters, conflict, and twist (crisp 8–16 words, under 110 characters, natural Title Case, zero emojis, zero #hashtags, complete sentence/clause). NEVER use generic titles like "A Story Worth Remembering" or repeat another story's title.
+6. Set chapterNumber in JSON cleanly from ${batchStart} to ${batchEnd}.
+7. Style: ${styleGuide}. POV: ${povInstruction}.${shortVideoFidelityInstruction}`;
 
   let usedGemini = false;
   let warning = '';
-  let generatedTitle = sourceTitle || params.topic.slice(0, 90);
-  let generatedSlug = params.existingSlug || slugifyStory(generatedTitle);
+  let generatedTitle = isContinuationBatch ? sourceTitle : '';
+  let generatedSlug = isContinuationBatch ? params.existingSlug || slugifyStory(generatedTitle) : '';
   let generatedExcerpt = '';
   let generatedTags: string[] = [];
   let generatedVideoPlotSummary = (params.videoPlotSummary || '').trim();
@@ -1810,8 +1835,15 @@ Current assignment: Write EXACTLY ${batchTotal} connected chapters (Chapters ${b
   const storyResponseSchema = {
     type: Type.OBJECT,
     properties: {
-      title: { type: Type.STRING },
-      slug: { type: Type.STRING },
+      title: {
+        type: Type.STRING,
+        description:
+          'A unique, gripping, complete story headline (8-22 words) tailored specifically to this story plot, characters, and twist. No emojis, no hashtags, never generic.',
+      },
+      slug: {
+        type: Type.STRING,
+        description: 'URL-friendly lowercase hyphenated slug matching the unique story title.',
+      },
       excerpt: { type: Type.STRING },
       videoPlotSummary: { type: Type.STRING },
       tags: {
@@ -1840,14 +1872,37 @@ Current assignment: Write EXACTLY ${batchTotal} connected chapters (Chapters ${b
 
   const applyParsedStoryJson = (rawJson: string) => {
     const parsed = JSON.parse(rawJson);
-    if (!isContinuationBatch && parsed.title) generatedTitle = String(parsed.title).trim();
-    if (!params.existingSlug && parsed.slug) {
-      generatedSlug = slugifyStory(String(parsed.slug)) || slugifyStory(generatedTitle);
-    }
-    if (parsed.excerpt) generatedExcerpt = String(parsed.excerpt).trim();
     if (parsed.videoPlotSummary && typeof parsed.videoPlotSummary === 'string') {
       generatedVideoPlotSummary = parsed.videoPlotSummary.trim();
     }
+    if (!isContinuationBatch) {
+      const candidateTitle = sanitizeStoryTitle(String(parsed.title || ''), 155);
+      if (candidateTitle && !isGenericOrWeakStoryTitle(candidateTitle)) {
+        generatedTitle = candidateTitle;
+      } else {
+        const firstChapterText = Array.isArray(parsed.chapters?.[0]?.paragraphs)
+          ? parsed.chapters[0].paragraphs.slice(0, 4).join(' ')
+          : '';
+        generatedTitle = deriveFallbackStoryTitle({
+          plotSummary: generatedVideoPlotSummary,
+          sourceText: firstChapterText || sourceText,
+          videoTitle: shortVideoContext?.title,
+          topic: params.topic,
+          language,
+        });
+      }
+      generatedSlug =
+        slugifyStory(generatedTitle) ||
+        slugifyStory(String(parsed.slug || '')) ||
+        `story-${Date.now()}`;
+    } else if (!generatedSlug) {
+      generatedSlug =
+        params.existingSlug ||
+        slugifyStory(generatedTitle) ||
+        slugifyStory(String(parsed.slug || '')) ||
+        `story-${Date.now()}`;
+    }
+    if (parsed.excerpt) generatedExcerpt = String(parsed.excerpt).trim();
     if (Array.isArray(parsed.tags)) {
       generatedTags = parsed.tags.map((t: any) => String(t).trim()).filter(Boolean).slice(0, 8);
     }
@@ -1889,7 +1944,11 @@ Current assignment: Write EXACTLY ${batchTotal} connected chapters (Chapters ${b
     }
   };
 
-  const baseWriteDirective = `Write ${batchTotal} tightly linked chapters numbered strictly from Chapter ${batchStart} to Chapter ${batchEnd} (out of ${chapterCount} total chapters) in ${
+  const baseWriteDirective = `${
+    !isContinuationBatch
+      ? `First invent a completely original, compelling, story-specific "title" (8-22 words, zero emojis/hashtags, never generic) tailored uniquely to THIS story's characters and twist, and set "slug" to match it. Then write`
+      : 'Write'
+  } ${batchTotal} tightly linked chapters numbered strictly from Chapter ${batchStart} to Chapter ${batchEnd} (out of ${chapterCount} total chapters) in ${
     language === 'vi' ? 'Vietnamese' : 'English'
   }. EACH chapter MUST be ~500 words divided into 24-38 airy serialized-novel paragraphs: every dialogue quote on its own paragraph, every dramatic reaction/pause on its own 1-sentence line, and narrative paragraphs strictly 1-2 short sentences max (~10-28 words). Return strictly valid JSON matching the schema.`;
 
@@ -2030,14 +2089,24 @@ Current assignment: Write EXACTLY ${batchTotal} connected chapters (Chapters ${b
   }
 
   if (chapters.length === 0) {
+    const fallbackTitleSeed =
+      generatedTitle && !isGenericOrWeakStoryTitle(generatedTitle)
+        ? generatedTitle
+        : deriveFallbackStoryTitle({
+            plotSummary: generatedVideoPlotSummary,
+            sourceText: sourceText || shortVideoContext?.description,
+            videoTitle: shortVideoContext?.title,
+            topic: params.topic,
+            language,
+          });
     const fallback = buildFallbackMultiChapterStory({
-      title: generatedTitle || shortVideoContext?.title || `${platformLabelEn} Story`,
+      title: fallbackTitleSeed,
       sourceText: sourceText || shortVideoContext?.description || params.topic || shortVideoContext?.title || '',
       language,
       chapterCount,
       batchStartChapter: batchStart,
       batchEndChapter: batchEnd,
-      existingSlug: generatedSlug,
+      existingSlug: isContinuationBatch ? generatedSlug : '',
       sharedCoverImageUrl: singleCoverUrl,
     });
     generatedTitle = fallback.title;
@@ -2045,6 +2114,18 @@ Current assignment: Write EXACTLY ${batchTotal} connected chapters (Chapters ${b
     generatedExcerpt = fallback.excerpt;
     generatedTags = fallback.tags;
     chapters = fallback.chapters;
+  }
+
+  // Final guarantee: never return a generic/blank title
+  if (!generatedTitle || isGenericOrWeakStoryTitle(generatedTitle)) {
+    generatedTitle = deriveFallbackStoryTitle({
+      plotSummary: generatedVideoPlotSummary,
+      sourceText: chapters[0]?.contentHtml || sourceText,
+      videoTitle: shortVideoContext?.title,
+      topic: params.topic,
+      language,
+    });
+    generatedSlug = slugifyStory(generatedTitle) || `story-${Date.now()}`;
   }
 
   const totalWords = chapters.reduce((acc, c) => acc + c.wordCount, 0);
@@ -2102,6 +2183,120 @@ Current assignment: Write EXACTLY ${batchTotal} connected chapters (Chapters ${b
           },
         }
       : {}),
+  };
+}
+
+export async function generateStoryTitleWithAi(params: {
+  content?: string;
+  topic?: string;
+  videoPlotSummary?: string;
+  videoTitle?: string;
+  currentTitle?: string;
+  language?: 'en' | 'vi';
+  storyStyle?: StoryStyleKey;
+}): Promise<{
+  ok: boolean;
+  usedGemini: boolean;
+  title: string;
+  slug: string;
+}> {
+  const language: 'en' | 'vi' = params.language === 'vi' ? 'vi' : 'en';
+  const storyStyle: StoryStyleKey = params.storyStyle || 'emotional_drama';
+  const plainContent = stripHtmlTags(params.content || '').slice(0, 4500);
+  const plotSummary = String(params.videoPlotSummary || '').trim().slice(0, 2000);
+  const topic = String(params.topic || '').trim().slice(0, 1500);
+  const videoTitle = String(params.videoTitle || '').trim().slice(0, 300);
+  const currentTitle = String(params.currentTitle || '').trim();
+
+  if (!plainContent && !plotSummary && !topic && !videoTitle) {
+    throw createHttpError(
+      'Cần có nội dung truyện, cốt truyện hoặc link video để AI đặt tiêu đề riêng cho câu chuyện.',
+      400
+    );
+  }
+
+  const ai = createFreeGeminiClient();
+  let usedGemini = false;
+  let finalTitle = '';
+
+  if (ai) {
+    try {
+      const styleGuide = STORY_STYLE_DESCRIPTIONS[storyStyle][language];
+      const promptLines = [
+        plotSummary ? `Video Plot Summary:\n${plotSummary}` : '',
+        topic ? `Story Premise / Notes:\n${topic}` : '',
+        videoTitle ? `Source Video Caption (reference only — write a better story headline):\n${videoTitle}` : '',
+        plainContent ? `Story Excerpt:\n${plainContent}` : '',
+        currentTitle
+          ? `Current Title (create a FRESH, distinctly different headline — do NOT repeat this):\n${currentTitle}`
+          : '',
+      ]
+        .filter(Boolean)
+        .join('\n\n');
+
+      const systemInstruction =
+        language === 'vi'
+          ? `Bạn là biên tập viên đặt tiêu đề truyện dài kỳ chuyên nghiệp cho https://movieshd4k.com/.
+Hãy đặt ĐÚNG 1 tiêu đề truyện độc nhất, cuốn hút, rõ nhân vật và nút thắt kịch tính riêng của câu chuyện này (gọn súc tích 8–16 từ, dưới 105 ký tự, tự nhiên, không emoji, không #hashtag, không dấu ngoặc kép thừa, kết thúc trọn vẹn ý nghĩa). TUYỆT ĐỐI KHÔNG dùng tiêu đề chung chung như "Câu chuyện đặc biệt hôm nay". Phong cách: ${styleGuide}.`
+          : `You are a senior serialized-fiction headline editor for https://movieshd4k.com/.
+Write ONE brand-new, gripping, curiosity-driven serialized story headline tailored uniquely to THIS story's specific characters, emotional conflict, and twist (crisp 8–16 words, under 110 characters, natural Title Case, zero emojis, zero #hashtags, complete grammatical sentence/headline). NEVER use generic titles like "A Story Worth Remembering". Style: ${styleGuide}.`;
+
+      const response = await ai.models.generateContent({
+        model: STORY_AI_MODEL,
+        contents: `${promptLines}\n\nReturn strictly valid JSON with "title" and "slug" in ${
+          language === 'vi' ? 'Vietnamese' : 'English'
+        }.`,
+        config: {
+          systemInstruction,
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              title: {
+                type: Type.STRING,
+                description:
+                  'A unique, gripping, complete story headline (8-16 words, under 110 chars) specific to this exact story. No emojis or hashtags.',
+              },
+              slug: {
+                type: Type.STRING,
+                description: 'Lowercase URL slug derived from title.',
+              },
+            },
+            required: ['title', 'slug'],
+          },
+        },
+      });
+
+      const raw = (response.text || '').trim();
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        const cleaned = sanitizeStoryTitle(String(parsed.title || ''), 155);
+        if (cleaned && !isGenericOrWeakStoryTitle(cleaned)) {
+          finalTitle = cleaned;
+          usedGemini = true;
+        }
+      }
+    } catch {
+      // Fallback cleanly below
+    }
+  }
+
+  if (!finalTitle || isGenericOrWeakStoryTitle(finalTitle)) {
+    finalTitle = deriveFallbackStoryTitle({
+      plotSummary,
+      sourceText: plainContent,
+      videoTitle,
+      topic,
+      language,
+    });
+  }
+
+  const finalSlug = slugifyStory(finalTitle) || `story-${Date.now()}`;
+  return {
+    ok: true,
+    usedGemini,
+    title: finalTitle,
+    slug: finalSlug,
   };
 }
 
