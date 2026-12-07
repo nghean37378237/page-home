@@ -53,6 +53,7 @@ import {
   pickRandomVideoFrame,
   isImageDataUrl,
 } from '../utils/videoFramePicker';
+import { formatStoryHtmlWithAiryBreaks } from '../utils/storyParagraphFormatter';
 
 interface MoviesWpCategoryItem {
   id: number;
@@ -176,73 +177,8 @@ function countPlainWords(html: string): number {
   return plain ? plain.split(/\s+/).filter(Boolean).length : 0;
 }
 
-function splitPlainIntoShortLines(text: string): string[] {
-  const preSplit = String(text || '')
-    .split(/\r?\n+/)
-    .map((s) => s.replace(/\s+/g, ' ').trim())
-    .filter(Boolean);
-
-  const result: string[] = [];
-  for (const block of preSplit) {
-    const wordsCount = block.split(/\s+/).filter(Boolean).length;
-    if (wordsCount <= 36) {
-      result.push(block);
-      continue;
-    }
-
-    const sentences = block
-      .split(/(?<=[.!?…”"'])\s+(?=[A-ZÀ-Ỹ“"'\d])/u)
-      .map((s) => s.trim())
-      .filter(Boolean);
-
-    if (sentences.length <= 1) {
-      const words = block.split(/\s+/).filter(Boolean);
-      let cursor = 0;
-      while (cursor < words.length) {
-        result.push(words.slice(cursor, cursor + 30).join(' '));
-        cursor += 30;
-      }
-      continue;
-    }
-
-    let current = '';
-    for (const sent of sentences) {
-      const candidate = current ? `${current} ${sent}` : sent;
-      const candWords = candidate.split(/\s+/).filter(Boolean).length;
-      if (current && candWords > 36) {
-        result.push(current);
-        current = sent;
-      } else {
-        current = candidate;
-      }
-    }
-    if (current) result.push(current);
-  }
-  return result;
-}
-
 function formatHtmlIntoShortLines(html: string): string {
-  const raw = String(html || '').trim();
-  if (!raw) return '';
-  if (!raw.includes('<')) {
-    return splitPlainIntoShortLines(raw)
-      .map((line) => `<p>${line}</p>`)
-      .join('\n\n');
-  }
-
-  return raw.replace(/<p(\b[^>]*)>([\s\S]*?)<\/p>/gi, (fullMatch, attrs, inner) => {
-    if (/<(img|figure|iframe|video|table|ul|ol)/i.test(inner) || /text-align:\s*center/i.test(attrs || '')) {
-      return fullMatch;
-    }
-    const plain = inner
-      .replace(/<br\s*\/?>/gi, '\n')
-      .replace(/<[^>]*>/g, ' ')
-      .trim();
-    if (!plain) return '';
-    const chunks = splitPlainIntoShortLines(plain);
-    if (chunks.length <= 1) return fullMatch;
-    return chunks.map((line) => `<p${attrs || ''}>${line}</p>`).join('\n\n');
-  });
+  return formatStoryHtmlWithAiryBreaks(html);
 }
 
 function stripSharedCoverFromChapterHtml(html: string): string {
@@ -944,16 +880,54 @@ export const MoviesHd4kStoryTab: React.FC<MoviesHd4kStoryTabProps> = ({
   };
 
   const handleFormatShortStoryLines = () => {
-    if (!content.trim()) {
-      setNotice({ type: 'error', message: 'Chưa có nội dung để ngắt thành các đoạn ngắn 1–3 dòng.' });
+    if (!content.trim() && storyChapters.length === 0) {
+      setNotice({ type: 'error', message: 'Chưa có nội dung để ngắt dòng kiểu truyện.' });
       return;
     }
-    const formatted = formatHtmlIntoShortLines(content);
-    handleUpdateActiveContent(formatted);
-    setNotice({
-      type: 'success',
-      message: 'Đã tách lại chương hiện tại thành từng đoạn 1–3 dòng xuống dòng liên tục để đọc mượt và dài mạch truyện hơn.',
-    });
+    const formattedActive = formatHtmlIntoShortLines(content);
+    if (storyChapters.length > 0) {
+      const formattedAll = storyChapters.map((ch, idx) => {
+        const nextHtml = idx === activeChapterIndex ? formattedActive : formatHtmlIntoShortLines(ch.contentHtml);
+        return {
+          ...ch,
+          contentHtml: nextHtml,
+          wordCount: countPlainWords(nextHtml),
+        };
+      });
+      setStoryChapters(formattedAll);
+      setContent(formattedAll[activeChapterIndex]?.contentHtml || formattedActive);
+      setNotice({
+        type: 'success',
+        message: `Đã tự động tách dòng & tách lời thoại kiểu truyện thoáng mắt cho toàn bộ ${formattedAll.length} chương.`,
+      });
+    } else {
+      handleUpdateActiveContent(formattedActive);
+      setNotice({
+        type: 'success',
+        message: 'Đã tự động tách dòng, tách riêng từng câu thoại & nhịp cảm xúc kiểu truyện thoáng mắt.',
+      });
+    }
+  };
+
+  const handleEditorTextareaPaste = (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
+    const pasted = e.clipboardData?.getData('text/plain') || '';
+    if (!pasted.trim() || /<[a-z][\s\S]*>/i.test(pasted)) {
+      return;
+    }
+    const hasMultipleUnits = /[.!?…]\s+\S|\r?\n/.test(pasted.trim());
+    if (!hasMultipleUnits) return;
+
+    e.preventDefault();
+    const formattedChunk = formatHtmlIntoShortLines(pasted);
+    const el = e.currentTarget;
+    const start = el.selectionStart ?? content.length;
+    const end = el.selectionEnd ?? content.length;
+    const prefix = content.slice(0, start);
+    const suffix = content.slice(end);
+    const needsLeadingGap = prefix.trim().length > 0 && !prefix.endsWith('\n\n');
+    const needsTrailingGap = suffix.trim().length > 0 && !suffix.startsWith('\n\n');
+    const nextHtml = `${prefix}${needsLeadingGap ? '\n\n' : ''}${formattedChunk}${needsTrailingGap ? '\n\n' : ''}${suffix}`;
+    handleUpdateActiveContent(nextHtml);
   };
 
   const handleExtractSourceUrl = async () => {
@@ -1255,7 +1229,9 @@ export const MoviesHd4kStoryTab: React.FC<MoviesHd4kStoryTabProps> = ({
         if (Array.isArray(data.chapters) && data.chapters.length > 0) {
           const normalizedBatch: StoryChapterItem[] = data.chapters.map((ch: any, idx: number) => {
             const chNum = Number(ch.chapterNumber || batchStart + idx);
-            const chHtml = stripSharedCoverFromChapterHtml(String(ch.contentHtml || ''));
+            const chHtml = formatHtmlIntoShortLines(
+              stripSharedCoverFromChapterHtml(String(ch.contentHtml || ''))
+            );
             return {
               chapterNumber: chNum,
               heading: String(ch.heading || `Chương ${chNum}`),
@@ -1276,7 +1252,7 @@ export const MoviesHd4kStoryTab: React.FC<MoviesHd4kStoryTabProps> = ({
         } else if (batchStart === 1 && data.content) {
           setStoryChapters([]);
           setActiveChapterIndex(0);
-          setContent(data.content);
+          setContent(formatHtmlIntoShortLines(String(data.content)));
         }
       }
 
@@ -1607,8 +1583,10 @@ export const MoviesHd4kStoryTab: React.FC<MoviesHd4kStoryTabProps> = ({
         }
       }
 
-      // Gỡ ảnh chèn trùng trong nội dung (chỉ dùng Featured Image chung _thumbnail_id)
-      const finalMainHtml = stripSharedCoverFromChapterHtml(mainChapterContent);
+      // Gỡ ảnh chèn trùng & tự động chuẩn hóa xuống dòng thoáng mắt kiểu truyện trước khi đăng
+      const finalMainHtml = formatHtmlIntoShortLines(
+        stripSharedCoverFromChapterHtml(mainChapterContent)
+      );
 
       // Bước 2: Đăng Chương 1 làm Nội dung chính (np_story hoặc posts)
       setPublishProgress(
@@ -1681,7 +1659,9 @@ export const MoviesHd4kStoryTab: React.FC<MoviesHd4kStoryTabProps> = ({
           setPublishProgress(
             `Bước 3/4: Đang đăng & gắn ảnh chung cho Chương ${ch.chapterNumber}/${activeSyncedChapters.length}...`
           );
-          const chBaseHtml = stripSharedCoverFromChapterHtml(ch.contentHtml);
+          const chBaseHtml = formatHtmlIntoShortLines(
+            stripSharedCoverFromChapterHtml(ch.contentHtml)
+          );
 
           const chRes = await fetch('/api/movieshd4k-publish', {
             method: 'POST',
@@ -2915,9 +2895,9 @@ export const MoviesHd4kStoryTab: React.FC<MoviesHd4kStoryTabProps> = ({
                     type="button"
                     onClick={handleFormatShortStoryLines}
                     className="px-2.5 py-1 rounded bg-indigo-50 border border-indigo-200 hover:bg-indigo-100 text-xs font-bold text-indigo-800 cursor-pointer"
-                    title="Tự động tách các đoạn dài thành 1–3 dòng xuống dòng liên tục"
+                    title="Tự động tách từng câu thoại, nhịp ngắn & đoạn thoáng mắt kiểu web-novel"
                   >
-                    Ngắt 1–3 Dòng Liên Tục
+                    Tự Động Xuống Dòng Truyện
                   </button>
                 </div>
 
@@ -2935,13 +2915,14 @@ export const MoviesHd4kStoryTab: React.FC<MoviesHd4kStoryTabProps> = ({
                       rows={20}
                       value={content}
                       onChange={(e) => handleUpdateActiveContent(e.target.value)}
-                      placeholder="Nội dung chương truyện HTML sẽ hiển thị ở đây sau khi AI sáng tác hoặc bạn tự nhập..."
+                      onPaste={handleEditorTextareaPaste}
+                      placeholder="Nội dung chương truyện HTML sẽ hiển thị ở đây sau khi AI sáng tác hoặc bạn tự dán vào (tự động xuống dòng từng đoạn & lời thoại)..."
                       className="w-full px-3 py-2.5 text-xs font-mono leading-relaxed rounded-lg border border-slate-300 bg-slate-50 focus:bg-white focus:outline-hidden focus:ring-2 focus:ring-indigo-500"
                     />
                   )}
 
                   {(editorViewMode === 'preview' || editorViewMode === 'split') && (
-                    <div className="rounded-lg border border-slate-200 bg-[#fcfbf9] p-5 min-h-[420px] max-h-[680px] overflow-y-auto">
+                    <div className="rounded-lg border border-slate-200 bg-[#fcfbf9] p-6 sm:p-8 min-h-[420px] max-h-[680px] overflow-y-auto">
                       {!content.trim() && !(previewAllChapters && combinedAllChaptersHtml.trim()) ? (
                         <div className="h-full min-h-[320px] flex flex-col items-center justify-center text-center text-slate-400">
                           <BookOpen className="w-10 h-10 mb-2 text-slate-300" />
@@ -2954,27 +2935,28 @@ export const MoviesHd4kStoryTab: React.FC<MoviesHd4kStoryTabProps> = ({
                           </p>
                         </div>
                       ) : (
-                        <article className="prose prose-sm sm:prose max-w-none text-slate-800 leading-relaxed">
+                        <article className="max-w-2xl mx-auto text-slate-800">
                           {title && (
-                            <h1 className="text-xl font-extrabold text-slate-950 mb-4 leading-snug">
+                            <h1 className="text-2xl font-extrabold text-slate-950 mb-5 leading-snug">
                               {title}
                             </h1>
                           )}
                           {featuredImageUrl && (
-                            <div className="mb-5">
+                            <div className="mb-6">
                               <img
                                 src={featuredImageUrl}
                                 alt={featuredImageAlt || title}
                                 referrerPolicy="no-referrer"
-                                className="w-full max-h-80 object-cover rounded-lg border border-slate-200"
+                                className="w-full max-h-80 object-cover object-[50%_22%] rounded-lg border border-slate-200"
                               />
-                              <p className="text-[11px] text-slate-500 text-center mt-1">
+                              <p className="text-[11px] text-slate-500 text-center mt-1.5">
                                 Ảnh đại diện duy nhất (được gắn đồng bộ cho tất cả {Math.max(1, storyChapters.length)} chương)
                               </p>
                             </div>
                           )}
                           <div
-                            className="space-y-3 [&_h2]:text-lg [&_h2]:font-bold [&_h2]:text-indigo-950 [&_h2]:mt-6 [&_h2]:mb-2 [&_h3]:text-base [&_h3]:font-bold [&_h3]:text-slate-900 [&_p]:text-[14.5px] [&_p]:leading-7 [&_blockquote]:border-l-4 [&_blockquote]:border-indigo-400 [&_blockquote]:pl-3 [&_blockquote]:italic [&_blockquote]:text-slate-700 [&_figure]:my-4 [&_img]:rounded-lg [&_img]:max-h-96 [&_img]:mx-auto [&_figcaption]:text-center [&_figcaption]:text-xs [&_figcaption]:text-slate-500 [&_figcaption]:mt-1"
+                            data-testid="story-preview-body"
+                            className="[&_h2]:text-xl [&_h2]:font-bold [&_h2]:text-indigo-950 [&_h2]:mt-8 [&_h2]:mb-4 [&_h3]:text-lg [&_h3]:font-bold [&_h3]:text-slate-900 [&_h3]:mt-6 [&_h3]:mb-3 [&_p]:text-[16.5px] [&_p]:leading-[1.85] [&_p]:mb-5 [&_p]:text-slate-800 [&_blockquote]:border-l-4 [&_blockquote]:border-indigo-400 [&_blockquote]:pl-4 [&_blockquote]:my-5 [&_blockquote]:italic [&_blockquote]:text-slate-700 [&_figure]:my-5 [&_img]:rounded-lg [&_img]:max-h-96 [&_img]:mx-auto [&_figcaption]:text-center [&_figcaption]:text-xs [&_figcaption]:text-slate-500 [&_figcaption]:mt-1"
                             dangerouslySetInnerHTML={{
                               __html: previewAllChapters ? combinedAllChaptersHtml : content,
                             }}

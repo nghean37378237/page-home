@@ -33,6 +33,7 @@ import {
   buildYouTubeInVideoFrameCandidates,
   formatFrameTimestamp,
 } from '../utils/videoFramePicker';
+import { splitStoryIntoAiryParagraphs } from '../utils/storyParagraphFormatter';
 
 const execFileAsync = promisify(execFile);
 
@@ -1315,59 +1316,7 @@ const STORY_STYLE_DESCRIPTIONS: Record<StoryStyleKey, { vi: string; en: string }
 };
 
 function splitIntoShortReadingParagraphs(paragraphs: string[]): string[] {
-  const result: string[] = [];
-
-  for (const raw of paragraphs) {
-    const preSplit = String(raw || '')
-      .split(/\r?\n+/)
-      .map((s) => s.replace(/\s+/g, ' ').trim())
-      .filter(Boolean);
-
-    for (const block of preSplit) {
-      if (countWords(block) <= 36) {
-        result.push(block);
-        continue;
-      }
-
-      // Split at sentence endings while keeping quotes attached properly
-      const sentences = block
-        .split(/(?<=[.!?…”"'])\s+(?=[A-ZÀ-Ỹ“"'\d])/u)
-        .map((s) => s.trim())
-        .filter(Boolean);
-
-      if (sentences.length <= 1) {
-        // Fallback clause split if a single run-on sentence exceeds 42 words
-        const words = block.split(/\s+/).filter(Boolean);
-        if (words.length <= 42) {
-          result.push(block);
-        } else {
-          let cursor = 0;
-          while (cursor < words.length) {
-            const slice = words.slice(cursor, cursor + 30);
-            result.push(slice.join(' '));
-            cursor += 30;
-          }
-        }
-        continue;
-      }
-
-      let current = '';
-      for (const sent of sentences) {
-        const candidate = current ? `${current} ${sent}` : sent;
-        if (current && countWords(candidate) > 36) {
-          result.push(current);
-          current = sent;
-        } else {
-          current = candidate;
-        }
-      }
-      if (current) {
-        result.push(current);
-      }
-    }
-  }
-
-  return result;
+  return splitStoryIntoAiryParagraphs(paragraphs);
 }
 
 function buildSingleChapterHtml(params: {
@@ -1830,16 +1779,22 @@ export async function generateStoryArticleWithAi(params: StoryGenerateParams): P
 Nhiệm vụ hiện tại: Sáng tác ĐÚNG ${batchTotal} chương (từ Chương ${batchStart} đến Chương ${batchEnd}) nằm trong bộ truyện tổng cộng ${chapterCount} chương liên kết chặt chẽ:
 1. ${batchStart === 1 ? 'CHƯƠNG 1 LÀ NỘI DUNG CHÍNH (Main Story): Mở đầu cuốn hút, giới thiệu trọn vẹn nhân vật, bối cảnh, mâu thuẫn trung tâm và móc nối dẫn thẳng sang Chương 2.' : `CHƯƠNG ${batchStart}..${batchEnd}: Tiếp nối TRỰC TIẾP mạch truyện và tình huống cuối cùng từ Chương ${batchStart - 1}, phát triển diễn biến mới mẻ không lặp lại, đẩy cao kịch tính qua từng chương.`}
 2. ${batchEnd === chapterCount ? `Chương ${batchEnd} là chương kết trọn vẹn (giải quyết nút thắt, cao trào cảm xúc và dư âm sâu sắc).` : `Chương ${batchEnd} kết thúc bằng điểm móc nối hấp dẫn để dẫn tiếp sang Chương ${batchEnd + 1}.`}
-3. ĐỘ DÀI & PHONG CÁCH XUỐNG DÒNG LIÊN TỤC: MỖI CHƯƠNG dài TẦM 500 TỪ (460–580 từ MỖI CHƯƠNG) nhưng PHẢI chia thành 16–24 đoạn ngắn trong mảng "paragraphs".
-4. QUY TẮC 1–3 DÒNG MỖI ĐOẠN: MỖI phần tử trong "paragraphs" CHỈ DÀI ĐÚNG 1 ĐẾN 3 DÒNG (1–2 câu ngắn, khoảng 15–38 từ), tuyệt đối KHÔNG viết đoạn văn dài 4–8 dòng. Tách riêng từng hành động nhỏ, ánh mắt, lời thoại, khoảng lặng suy tư thành từng đoạn 1–3 dòng xuống dòng liên tục để kéo dài mạch truyện cuốn hút và dễ đọc.
+3. ĐỘ DÀI & NHỊP XUỐNG DÒNG KIỂU TRUYỆN WEB-NOVEL: MỖI CHƯƠNG dài TẦM 500 TỪ (460–580 từ MỖI CHƯƠNG) và PHẢI chia thành 24–38 đoạn siêu thoáng trong mảng "paragraphs".
+4. QUY TẮC XUỐNG DÒNG TỰ ĐỘNG (BẮT BUỘC):
+   - MỖI câu thoại trong ngoặc kép ("...") PHẢI là 1 phần tử riêng biệt trong "paragraphs" (chỉ giữ nhãn người nói ngay sát câu thoại như: "Anh biết rồi," cô thì thầm.). Tuyệt đối KHÔNG gộp lời thoại chung với đoạn miêu tả trước hoặc sau nó.
+   - MỖI hành động ngắn, ánh mắt, khoảng lặng, cú sốc hoặc câu nhấn mạnh cảm xúc PHẢI đứng riêng thành 1 đoạn ngắn 1 câu (3–12 từ, ví dụ: "Cô dừng lại.", "Bức ảnh của cha cô.", "Ánh mắt anh lạnh băng.").
+   - Các đoạn miêu tả tối đa 1–2 câu ngắn (10–28 từ, 1–3 dòng), tuyệt đối KHÔNG viết khối văn dày 4–6 dòng.
 5. Số thứ tự chapterNumber trong JSON phải đánh đúng từ ${batchStart} đến ${batchEnd}.
 6. Phong cách: ${styleGuide}. Góc nhìn: ${povInstruction}.${shortVideoFidelityInstruction}`
       : `You are a professional serialized fiction author writing multi-chapter stories for https://movieshd4k.com/.
 Current assignment: Write EXACTLY ${batchTotal} connected chapters (Chapters ${batchStart} through ${batchEnd} of a ${chapterCount}-chapter series):
 1. ${batchStart === 1 ? 'CHAPTER 1 IS THE MAIN STORY CONTENT: Hook readers immediately, introduce core characters, setting, and central conflict, ending on a cliffhanger leading into Chapter 2.' : `CHAPTERS ${batchStart}..${batchEnd}: Continue DIRECTLY from Chapter ${batchStart - 1} with fresh escalating events, vivid dialogue, and zero repetition.`}
 2. ${batchEnd === chapterCount ? `Chapter ${batchEnd} brings the full narrative arc to its emotional climax and satisfying resolution.` : `Chapter ${batchEnd} ends with an engaging hook leading seamlessly into Chapter ${batchEnd + 1}.`}
-3. STRICT WORD COUNT & LINE-BREAK PACING: EVERY SINGLE CHAPTER must be around 500 words (460–580 words PER CHAPTER), broken into 16–24 short micro-paragraphs in the "paragraphs" array.
-4. STRICT 1–3 LINE RULE: EVERY item in "paragraphs" MUST be ONLY 1 to 3 short lines (1–2 crisp sentences, ~15–38 words max). NEVER write dense 4+ line blocks! Break actions, dialogue beats, reactions, and quiet pauses onto separate 1–3 line paragraphs with continuous line breaks to stretch the story pace effortlessly.
+3. STRICT WORD COUNT & SERIALIZED WEB-NOVEL LINE-BREAK CADENCE: EVERY SINGLE CHAPTER must be around 500 words (460–580 words PER CHAPTER), broken into 24–38 airy, scannable paragraphs in the "paragraphs" array.
+4. AUTOMATIC LINE-BREAK RULES (MANDATORY — match addictive serialized web-novel formatting):
+   - EVERY spoken dialogue line ("...") MUST be its OWN standalone item in "paragraphs" (keeping only its immediate speaker tag like: "He knew," she whispered.). NEVER bundle dialogue inside a narrative paragraph before or after it.
+   - EVERY short dramatic beat, reaction, pause, gaze, or emotional reveal MUST stand alone as a punchy 1-sentence paragraph (3–12 words, e.g., "Her father's picture.", "Ryan had broken it.", "She stopped.", "Amanda looked up.").
+   - Descriptive narrative paragraphs stay crisp at 1–2 short sentences max (~10–28 words, 1–3 lines). NEVER write dense 4+ line walls of text.
 5. Set chapterNumber in JSON cleanly from ${batchStart} to ${batchEnd}.
 6. Style: ${styleGuide}. POV: ${povInstruction}.${shortVideoFidelityInstruction}`;
 
@@ -1936,7 +1891,7 @@ Current assignment: Write EXACTLY ${batchTotal} connected chapters (Chapters ${b
 
   const baseWriteDirective = `Write ${batchTotal} tightly linked chapters numbered strictly from Chapter ${batchStart} to Chapter ${batchEnd} (out of ${chapterCount} total chapters) in ${
     language === 'vi' ? 'Vietnamese' : 'English'
-  }. EACH chapter MUST be ~500 words divided into 16-24 ultra-readable short paragraphs where every single paragraph is strictly 1-3 lines (15-38 words max, continuous line breaks). Return strictly valid JSON matching the schema.`;
+  }. EACH chapter MUST be ~500 words divided into 24-38 airy serialized-novel paragraphs: every dialogue quote on its own paragraph, every dramatic reaction/pause on its own 1-sentence line, and narrative paragraphs strictly 1-2 short sentences max (~10-28 words). Return strictly valid JSON matching the schema.`;
 
   if (ai) {
     const shouldAttachVideoMedia = Boolean(
