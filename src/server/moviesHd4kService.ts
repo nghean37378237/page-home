@@ -1,3 +1,8 @@
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { GoogleGenAI, Type } from '@google/genai';
 import {
   scrapeWebArticleForSeoRewrite,
@@ -21,6 +26,15 @@ import {
   ParsedShortVideoUrl,
   ShortVideoPlatform,
 } from '../utils/shortVideoUrl';
+import {
+  VideoFrameCandidate,
+  computeVideoFrameTimestamps,
+  pickRandomVideoFrame,
+  buildYouTubeInVideoFrameCandidates,
+  formatFrameTimestamp,
+} from '../utils/videoFramePicker';
+
+const execFileAsync = promisify(execFile);
 
 const DEFAULT_MOVIES_SITE = (process.env.MOVIESHD4K_SITE_URL || 'https://movieshd4k.com').replace(/\/+$/, '');
 const DEFAULT_MOVIES_LOGIN_URL =
@@ -678,6 +692,8 @@ export interface YouTubeVideoContext extends ParsedYouTubeVideo {
   authorName: string;
   description: string;
   bestThumbnailUrl: string;
+  pickedFrameUrl: string;
+  videoFrames: VideoFrameCandidate[];
   oEmbedAvailable: boolean;
 }
 
@@ -698,7 +714,136 @@ function createHttpError(message: string, statusCode: number): Error {
 }
 
 /**
- * Safely fetches public YouTube Shorts/Video metadata & best cover thumbnail
+ * Probes YouTube's auto-extracted in-video scene frames (slots 1, 2, 3 captured inside
+ * the actual video timeline) preferring full-resolution 1280x720 frames before sd/hq fallbacks.
+ */
+async function probeYouTubeInVideoFrames(
+  videoId: string,
+  title: string,
+  posterUrl?: string
+): Promise<VideoFrameCandidate[]> {
+  const tiers = buildYouTubeInVideoFrameCandidates(videoId);
+  const checkBatch = async (urls: string[]): Promise<string[]> => {
+    const checks = await Promise.all(
+      urls.map(async (u) => {
+        try {
+          const res = await fetchWithTimeout(u, { method: 'HEAD' }, 3200);
+          return res.ok ? u : '';
+        } catch {
+          return '';
+        }
+      })
+    );
+    return checks.filter(Boolean);
+  };
+
+  let inVideoUrls = await checkBatch(tiers.highRes);
+  if (inVideoUrls.length === 0) {
+    inVideoUrls = await checkBatch(tiers.mediumRes);
+  }
+  if (inVideoUrls.length === 0) {
+    inVideoUrls = tiers.fallbackRes;
+  }
+
+  const altBase = title || 'Khung hình trong video YouTube';
+  const frames: VideoFrameCandidate[] = inVideoUrls.map((url, idx) => ({
+    url,
+    alt: `${altBase} - Cảnh ${idx + 1}`,
+    label: `Cảnh ${idx + 1}/${inVideoUrls.length} trong video`,
+    isInVideoFrame: true,
+  }));
+
+  if (posterUrl && !frames.some((f) => f.url === posterUrl)) {
+    frames.push({
+      url: posterUrl,
+      alt: altBase,
+      label: 'Ảnh bìa gốc video',
+      isInVideoFrame: false,
+    });
+  }
+
+  return frames;
+}
+
+const FFMPEG_BIN = '/usr/bin/ffmpeg';
+const MAX_EXTRACTED_FRAME_BYTES = 450_000;
+
+/**
+ * Extracts real JPEG scene frames directly from an MP4 video buffer using ffmpeg
+ * via parameterized execFile (no shell interpolation) with guaranteed temp-dir cleanup.
+ */
+async function extractFramesFromMp4Buffer(
+  mp4Buffer: Buffer,
+  options: { durationSeconds?: number; title?: string; count?: number } = {}
+): Promise<VideoFrameCandidate[]> {
+  if (!mp4Buffer || mp4Buffer.length < 1024) return [];
+
+  let tmpDir = '';
+  try {
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'story-vidframes-'));
+    const inputPath = path.join(tmpDir, 'source.mp4');
+    fs.writeFileSync(inputPath, mp4Buffer);
+
+    const timestamps = computeVideoFrameTimestamps(options.durationSeconds, options.count ?? 4);
+    const altBase = options.title || 'Khung hình trong video TikTok';
+    const frames: VideoFrameCandidate[] = [];
+
+    for (let i = 0; i < timestamps.length; i++) {
+      const sec = timestamps[i];
+      const outPath = path.join(tmpDir, `frame_${i}.jpg`);
+      try {
+        await execFileAsync(
+          FFMPEG_BIN,
+          [
+            '-y',
+            '-loglevel',
+            'error',
+            '-ss',
+            String(sec),
+            '-i',
+            inputPath,
+            '-frames:v',
+            '1',
+            '-q:v',
+            '3',
+            '-vf',
+            "scale='min(960,iw)':-2",
+            outPath,
+          ],
+          { timeout: 10000 }
+        );
+        if (fs.existsSync(outPath)) {
+          const jpgBuf = fs.readFileSync(outPath);
+          if (jpgBuf.length >= 1024 && jpgBuf.length <= MAX_EXTRACTED_FRAME_BYTES) {
+            const tsText = formatFrameTimestamp(sec);
+            frames.push({
+              url: `data:image/jpeg;base64,${jpgBuf.toString('base64')}`,
+              alt: `${altBase} (${tsText || `Cảnh ${i + 1}`})`,
+              label: tsText ? `Cảnh ${tsText}` : `Cảnh ${i + 1}`,
+              timestampSec: sec,
+              isInVideoFrame: true,
+            });
+          }
+        }
+      } catch {
+        // Skip single failed seek; other timestamps still succeed
+      }
+    }
+
+    return frames;
+  } catch {
+    return [];
+  } finally {
+    if (tmpDir) {
+      try {
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+      } catch {}
+    }
+  }
+}
+
+/**
+ * Safely fetches public YouTube Shorts/Video metadata & real in-video scene frames
  * using strictly canonicalized URLs constructed solely from the validated 11-char video ID.
  */
 export async function fetchYouTubeVideoContext(rawUrl: string): Promise<YouTubeVideoContext> {
@@ -718,7 +863,7 @@ export async function fetchYouTubeVideoContext(rawUrl: string): Promise<YouTubeV
 
   const ua = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36';
 
-  const [oEmbedRes, watchRes, maxResThumbOk, sdThumbOk] = await Promise.all([
+  const [oEmbedRes, watchRes, maxResThumbOk, sdThumbOk, probedInVideoFrames] = await Promise.all([
     fetchWithTimeout(
       parsed.oEmbedUrl,
       { headers: { 'User-Agent': ua, Accept: 'application/json' } },
@@ -740,6 +885,7 @@ export async function fetchYouTubeVideoContext(rawUrl: string): Promise<YouTubeV
     fetchWithTimeout(parsed.sdThumbnailUrl, { method: 'HEAD' }, 3500)
       .then((r) => r.ok)
       .catch(() => false),
+    probeYouTubeInVideoFrames(parsed.videoId, ''),
   ]);
 
   if (oEmbedRes && oEmbedRes.ok) {
@@ -766,20 +912,47 @@ export async function fetchYouTubeVideoContext(rawUrl: string): Promise<YouTubeV
     } catch {}
   }
 
-  const bestThumbnailUrl = maxResThumbOk
+  const posterUrl = maxResThumbOk
     ? parsed.maxResThumbnailUrl
     : sdThumbOk
     ? parsed.sdThumbnailUrl
     : oEmbedThumb || parsed.thumbnailUrl;
+
+  const altBase = title || 'Khung hình trong video YouTube';
+  const videoFrames: VideoFrameCandidate[] = probedInVideoFrames.map((f, idx) => ({
+    ...f,
+    alt: `${altBase} - Cảnh ${idx + 1}`,
+  }));
+  if (posterUrl && !videoFrames.some((f) => f.url === posterUrl)) {
+    videoFrames.push({
+      url: posterUrl,
+      alt: altBase,
+      label: 'Ảnh bìa gốc video',
+      isInVideoFrame: false,
+    });
+  }
+
+  const inVideoOnly = videoFrames.filter((f) => f.isInVideoFrame);
+  const picked = pickRandomVideoFrame(inVideoOnly.length > 0 ? inVideoOnly : videoFrames);
+  const pickedFrameUrl = picked?.item.url || posterUrl;
 
   return {
     ...parsed,
     title,
     authorName,
     description,
-    bestThumbnailUrl,
+    bestThumbnailUrl: pickedFrameUrl,
+    pickedFrameUrl,
+    videoFrames,
     oEmbedAvailable,
   };
+}
+
+export interface DownloadedMp4Asset {
+  buffer: Buffer;
+  base64: string;
+  mimeType: string;
+  byteLength: number;
 }
 
 export interface ShortVideoContext {
@@ -796,17 +969,113 @@ export interface ShortVideoContext {
   durationSeconds?: number;
   thumbnailUrl: string;
   bestThumbnailUrl: string;
+  pickedFrameUrl: string;
+  videoFrames: VideoFrameCandidate[];
   videoDownloadUrl?: string;
+  downloadedMp4?: DownloadedMp4Asset;
   oEmbedAvailable: boolean;
 }
 
 const MAX_TIKTOK_VIDEO_BYTES = 18 * 1024 * 1024; // 18 MB ceiling for safe inline multimodal transfer
 
 /**
- * Safely fetches public TikTok video metadata, cover thumbnail, and direct MP4 play URL
- * using strictly allowlisted TikTok/TikWM endpoints and media host validation.
+ * Downloads TikTok MP4 video bytes from an explicitly allowlisted TikTok CDN URL
+ * with strict redirect host validation, timeout, and hard byte ceiling.
  */
-export async function fetchTikTokVideoContext(rawUrl: string): Promise<ShortVideoContext> {
+async function downloadTikTokVideoBytesForGemini(
+  mediaUrl: string
+): Promise<DownloadedMp4Asset | null> {
+  if (!isAllowedTikTokMediaUrl(mediaUrl)) {
+    return null;
+  }
+
+  const ua = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36';
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 16000);
+
+  try {
+    const res = await fetch(mediaUrl, {
+      headers: {
+        'User-Agent': ua,
+        Accept: 'video/mp4,video/*,*/*;q=0.8',
+      },
+      redirect: 'follow',
+      signal: controller.signal,
+    });
+
+    if (!res.ok) return null;
+    if (res.url && !isAllowedTikTokMediaUrl(res.url)) {
+      return null;
+    }
+
+    const contentType = (res.headers.get('content-type') || '').toLowerCase();
+    if (
+      contentType &&
+      !contentType.startsWith('video/') &&
+      !contentType.includes('octet-stream')
+    ) {
+      return null;
+    }
+
+    const contentLength = Number(res.headers.get('content-length') || 0);
+    if (contentLength > MAX_TIKTOK_VIDEO_BYTES) {
+      return null;
+    }
+
+    if (!res.body) {
+      const ab = await res.arrayBuffer();
+      if (ab.byteLength === 0 || ab.byteLength > MAX_TIKTOK_VIDEO_BYTES) return null;
+      const buf = Buffer.from(ab);
+      return {
+        buffer: buf,
+        base64: buf.toString('base64'),
+        mimeType: 'video/mp4',
+        byteLength: ab.byteLength,
+      };
+    }
+
+    const reader = res.body.getReader();
+    const chunks: Uint8Array[] = [];
+    let totalBytes = 0;
+
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value) continue;
+      totalBytes += value.byteLength;
+      if (totalBytes > MAX_TIKTOK_VIDEO_BYTES) {
+        try {
+          await reader.cancel();
+        } catch {}
+        return null;
+      }
+      chunks.push(value);
+    }
+
+    if (totalBytes < 1024) return null;
+
+    const merged = Buffer.concat(chunks.map((c) => Buffer.from(c)));
+    return {
+      buffer: merged,
+      base64: merged.toString('base64'),
+      mimeType: 'video/mp4',
+      byteLength: totalBytes,
+    };
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * Safely fetches public TikTok video metadata, cover thumbnail, and real in-video frames
+ * extracted directly from the downloaded MP4 stream using strictly allowlisted endpoints.
+ */
+export async function fetchTikTokVideoContext(
+  rawUrl: string,
+  options: { extractFrames?: boolean } = {}
+): Promise<ShortVideoContext> {
   const parsed = parseTikTokVideoUrl(rawUrl);
   if (!parsed) {
     throw createHttpError(
@@ -902,8 +1171,38 @@ export async function fetchTikTokVideoContext(rawUrl: string): Promise<ShortVide
     } catch {}
   }
 
-  const bestThumbnailUrl = coverThumb || originCoverThumb || oEmbedThumb || '';
-  const fallbackThumb = originCoverThumb || oEmbedThumb || coverThumb || '';
+  const resolvedTitle =
+    title || (authorHandle ? `TikTok @${authorHandle} (${videoId})` : `TikTok Video (${videoId})`);
+  const fallbackPoster = coverThumb || originCoverThumb || oEmbedThumb || '';
+
+  let downloadedMp4: DownloadedMp4Asset | undefined;
+  let videoFrames: VideoFrameCandidate[] = [];
+
+  if (options.extractFrames !== false && videoDownloadUrl) {
+    const dl = await downloadTikTokVideoBytesForGemini(videoDownloadUrl);
+    if (dl) {
+      downloadedMp4 = dl;
+      videoFrames = await extractFramesFromMp4Buffer(dl.buffer, {
+        durationSeconds,
+        title: resolvedTitle,
+        count: 4,
+      });
+    }
+  }
+
+  if (videoFrames.length === 0 && fallbackPoster) {
+    videoFrames = [
+      {
+        url: fallbackPoster,
+        alt: resolvedTitle,
+        label: 'Ảnh bìa video TikTok',
+        isInVideoFrame: false,
+      },
+    ];
+  }
+
+  const picked = pickRandomVideoFrame(videoFrames);
+  const pickedFrameUrl = picked?.item.url || fallbackPoster;
   const resolvedCanonical =
     authorHandle && /^\d{15,22}$/.test(videoId)
       ? `https://www.tiktok.com/@${authorHandle}/video/${videoId}`
@@ -914,22 +1213,29 @@ export async function fetchTikTokVideoContext(rawUrl: string): Promise<ShortVide
     videoId,
     isShorts: true,
     canonicalUrl: resolvedCanonical,
-    title: title || (authorHandle ? `TikTok @${authorHandle} (${videoId})` : `TikTok Video (${videoId})`),
+    title: resolvedTitle,
     authorName: authorName || (authorHandle ? `@${authorHandle}` : ''),
     authorHandle,
     description: description || title,
     durationSeconds,
-    thumbnailUrl: fallbackThumb,
-    bestThumbnailUrl,
+    thumbnailUrl: fallbackPoster || pickedFrameUrl,
+    bestThumbnailUrl: pickedFrameUrl,
+    pickedFrameUrl,
+    videoFrames,
     videoDownloadUrl: videoDownloadUrl || undefined,
+    downloadedMp4,
     oEmbedAvailable,
   };
 }
 
 /**
- * Unified fetcher for either a YouTube Shorts/Video URL or a TikTok Video URL.
+ * Unified fetcher for either a YouTube Shorts/Video URL or a TikTok Video URL,
+ * automatically extracting real in-video scene frames and picking one random cover frame.
  */
-export async function fetchShortVideoContext(rawUrl: string): Promise<ShortVideoContext> {
+export async function fetchShortVideoContext(
+  rawUrl: string,
+  options: { extractFrames?: boolean } = {}
+): Promise<ShortVideoContext> {
   const parsed = parseShortVideoUrl(rawUrl);
   if (!parsed) {
     throw createHttpError(
@@ -939,7 +1245,7 @@ export async function fetchShortVideoContext(rawUrl: string): Promise<ShortVideo
   }
 
   if (parsed.platform === 'tiktok') {
-    return fetchTikTokVideoContext(rawUrl);
+    return fetchTikTokVideoContext(rawUrl, options);
   }
 
   const yt = await fetchYouTubeVideoContext(rawUrl);
@@ -956,95 +1262,10 @@ export async function fetchShortVideoContext(rawUrl: string): Promise<ShortVideo
     description: yt.description,
     thumbnailUrl: yt.thumbnailUrl,
     bestThumbnailUrl: yt.bestThumbnailUrl,
+    pickedFrameUrl: yt.pickedFrameUrl,
+    videoFrames: yt.videoFrames,
     oEmbedAvailable: yt.oEmbedAvailable,
   };
-}
-
-/**
- * Downloads TikTok MP4 video bytes from an explicitly allowlisted TikTok CDN URL
- * with strict redirect host validation, timeout, and hard byte ceiling.
- */
-async function downloadTikTokVideoBytesForGemini(
-  mediaUrl: string
-): Promise<{ base64: string; mimeType: string; byteLength: number } | null> {
-  if (!isAllowedTikTokMediaUrl(mediaUrl)) {
-    return null;
-  }
-
-  const ua = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36';
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 16000);
-
-  try {
-    const res = await fetch(mediaUrl, {
-      headers: {
-        'User-Agent': ua,
-        Accept: 'video/mp4,video/*,*/*;q=0.8',
-      },
-      redirect: 'follow',
-      signal: controller.signal,
-    });
-
-    if (!res.ok) return null;
-    if (res.url && !isAllowedTikTokMediaUrl(res.url)) {
-      return null;
-    }
-
-    const contentType = (res.headers.get('content-type') || '').toLowerCase();
-    if (
-      contentType &&
-      !contentType.startsWith('video/') &&
-      !contentType.includes('octet-stream')
-    ) {
-      return null;
-    }
-
-    const contentLength = Number(res.headers.get('content-length') || 0);
-    if (contentLength > MAX_TIKTOK_VIDEO_BYTES) {
-      return null;
-    }
-
-    if (!res.body) {
-      const ab = await res.arrayBuffer();
-      if (ab.byteLength === 0 || ab.byteLength > MAX_TIKTOK_VIDEO_BYTES) return null;
-      return {
-        base64: Buffer.from(ab).toString('base64'),
-        mimeType: 'video/mp4',
-        byteLength: ab.byteLength,
-      };
-    }
-
-    const reader = res.body.getReader();
-    const chunks: Uint8Array[] = [];
-    let totalBytes = 0;
-
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      if (!value) continue;
-      totalBytes += value.byteLength;
-      if (totalBytes > MAX_TIKTOK_VIDEO_BYTES) {
-        try {
-          await reader.cancel();
-        } catch {}
-        return null;
-      }
-      chunks.push(value);
-    }
-
-    if (totalBytes < 1024) return null;
-
-    const merged = Buffer.concat(chunks.map((c) => Buffer.from(c)));
-    return {
-      base64: merged.toString('base64'),
-      mimeType: 'video/mp4',
-      byteLength: totalBytes,
-    };
-  } catch {
-    return null;
-  } finally {
-    clearTimeout(timer);
-  }
 }
 
 export interface StoryGenerateParams {
@@ -1385,6 +1606,8 @@ export async function generateStoryArticleWithAi(params: StoryGenerateParams): P
     authorHandle?: string;
     durationSeconds?: number;
     thumbnailUrl: string;
+    pickedFrameUrl?: string;
+    videoFrames?: VideoFrameCandidate[];
     canonicalUrl: string;
   };
   youtubeMeta?: {
@@ -1441,7 +1664,9 @@ export async function generateStoryArticleWithAi(params: StoryGenerateParams): P
     }
 
     if (!isContinuationBatch) {
-      shortVideoContext = await fetchShortVideoContext(parsedShortVideo.canonicalUrl);
+      shortVideoContext = await fetchShortVideoContext(parsedShortVideo.canonicalUrl, {
+        extractFrames: true,
+      });
       if (shortVideoContext.title && !sourceTitle) {
         sourceTitle = shortVideoContext.title;
       }
@@ -1449,18 +1674,38 @@ export async function generateStoryArticleWithAi(params: StoryGenerateParams): P
         sourceText = shortVideoContext.description;
       }
       if (!params.sharedCoverImageUrl && candidateImages.length === 0) {
-        const videoThumbUrls = Array.from(
-          new Set([shortVideoContext.bestThumbnailUrl, shortVideoContext.thumbnailUrl].filter(Boolean))
-        );
-        candidateImages = videoThumbUrls.map((thumbUrl, idx) => ({
-          url: thumbUrl,
-          alt:
-            shortVideoContext?.title ||
-            sourceTitle ||
-            (parsedShortVideo?.platform === 'tiktok' ? 'TikTok Story Cover' : 'YouTube Shorts Story Cover'),
-          isFeatured: idx === 0,
-          isExternal: true,
-        }));
+        const pickedUrl = shortVideoContext.pickedFrameUrl || shortVideoContext.bestThumbnailUrl;
+        const orderedFrames = [
+          ...shortVideoContext.videoFrames.filter((f) => f.url === pickedUrl),
+          ...shortVideoContext.videoFrames.filter((f) => f.url !== pickedUrl),
+        ];
+        if (orderedFrames.length > 0) {
+          candidateImages = orderedFrames.map((frame, idx) => ({
+            url: frame.url,
+            alt:
+              frame.alt ||
+              shortVideoContext?.title ||
+              sourceTitle ||
+              (parsedShortVideo?.platform === 'tiktok'
+                ? 'Khung hình trong video TikTok'
+                : 'Khung hình trong video YouTube Shorts'),
+            isFeatured: idx === 0,
+            isExternal: !frame.url.startsWith('data:'),
+          }));
+        } else {
+          const fallbackUrls = Array.from(
+            new Set([shortVideoContext.bestThumbnailUrl, shortVideoContext.thumbnailUrl].filter(Boolean))
+          );
+          candidateImages = fallbackUrls.map((thumbUrl, idx) => ({
+            url: thumbUrl,
+            alt:
+              shortVideoContext?.title ||
+              sourceTitle ||
+              (parsedShortVideo?.platform === 'tiktok' ? 'TikTok Story Cover' : 'YouTube Shorts Story Cover'),
+            isFeatured: idx === 0,
+            isExternal: !thumbUrl.startsWith('data:'),
+          }));
+        }
       }
     }
   } else if (!params.sharedCoverImageUrl) {
@@ -1713,8 +1958,11 @@ Current assignment: Write EXACTLY ${batchTotal} connected chapters (Chapters ${b
           },
         };
       } else if (parsedShortVideo.platform === 'tiktok') {
-        const dlUrl = shortVideoContext?.videoDownloadUrl;
-        const downloaded = dlUrl ? await downloadTikTokVideoBytesForGemini(dlUrl) : null;
+        const downloaded =
+          shortVideoContext?.downloadedMp4 ||
+          (shortVideoContext?.videoDownloadUrl
+            ? await downloadTikTokVideoBytesForGemini(shortVideoContext.videoDownloadUrl)
+            : null);
         if (downloaded) {
           attachedMediaPart = {
             inlineData: {
@@ -1877,8 +2125,11 @@ Current assignment: Write EXACTLY ${batchTotal} connected chapters (Chapters ${b
             authorHandle: shortVideoContext?.authorHandle || undefined,
             durationSeconds: shortVideoContext?.durationSeconds,
             thumbnailUrl:
+              shortVideoContext?.pickedFrameUrl ||
               shortVideoContext?.bestThumbnailUrl ||
               (parsedShortVideo.platform === 'youtube' ? parsedShortVideo.thumbnailUrl : ''),
+            pickedFrameUrl: shortVideoContext?.pickedFrameUrl || singleCoverUrl || '',
+            videoFrames: shortVideoContext?.videoFrames || [],
             canonicalUrl: shortVideoContext?.canonicalUrl || parsedShortVideo.canonicalUrl,
           },
         }

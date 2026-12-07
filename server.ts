@@ -627,23 +627,38 @@ async function startServer() {
           res.status(400).json({ ok: false, error: 'Vui lòng dán đường dẫn video YouTube Shorts hoặc TikTok.' });
           return;
         }
-        const vid = await fetchShortVideoContext(url);
-        const images = Array.from(new Set([vid.bestThumbnailUrl, vid.thumbnailUrl].filter(Boolean))).map(
-          (thumbUrl, idx) => ({
-            url: thumbUrl,
-            alt: vid.title || (vid.platform === 'tiktok' ? 'TikTok Cover' : 'YouTube Shorts Cover'),
-            isFeatured: idx === 0,
-            isExternal: true,
-          })
-        );
-        // Strip internal raw download URL from client preview payload
-        const { videoDownloadUrl: _omitDl, ...safeVideoPreview } = vid;
+        const vid = await fetchShortVideoContext(url, { extractFrames: true });
+        const pickedUrl = vid.pickedFrameUrl || vid.bestThumbnailUrl;
+        const orderedFrames =
+          vid.videoFrames.length > 0
+            ? [
+                ...vid.videoFrames.filter((f) => f.url === pickedUrl),
+                ...vid.videoFrames.filter((f) => f.url !== pickedUrl),
+              ]
+            : Array.from(new Set([vid.bestThumbnailUrl, vid.thumbnailUrl].filter(Boolean))).map((u) => ({
+                url: u,
+                alt: vid.title || (vid.platform === 'tiktok' ? 'TikTok Cover' : 'YouTube Shorts Cover'),
+                label: 'Ảnh từ video',
+                isInVideoFrame: false,
+              }));
+        const images = orderedFrames.map((frame, idx) => ({
+          url: frame.url,
+          alt: frame.alt || vid.title || (vid.platform === 'tiktok' ? 'TikTok Cover' : 'YouTube Shorts Cover'),
+          label: frame.label,
+          isInVideoFrame: frame.isInVideoFrame,
+          isFeatured: idx === 0,
+          isExternal: !frame.url.startsWith('data:'),
+        }));
+        // Strip internal raw download URL and MP4 buffer from client preview payload
+        const { videoDownloadUrl: _omitDl, downloadedMp4: _omitBuf, ...safeVideoPreview } = vid;
         res.json({
           ok: true,
           video: safeVideoPreview,
           title: vid.title,
           authorName: vid.authorName,
           description: vid.description,
+          featuredImageUrl: pickedUrl || images[0]?.url || '',
+          videoFrames: vid.videoFrames,
           images,
         });
         return;
@@ -656,16 +671,29 @@ async function startServer() {
           return;
         }
         if (isShortVideoUrl(url)) {
-          const vid = await fetchShortVideoContext(url);
-          const images = Array.from(new Set([vid.bestThumbnailUrl, vid.thumbnailUrl].filter(Boolean))).map(
-            (thumbUrl, idx) => ({
-              url: thumbUrl,
-              alt: vid.title || 'Short Video Cover',
-              isFeatured: idx === 0,
-              isExternal: true,
-            })
-          );
-          const { videoDownloadUrl: _omitDl, ...safeVideoPreview } = vid;
+          const vid = await fetchShortVideoContext(url, { extractFrames: true });
+          const pickedUrl = vid.pickedFrameUrl || vid.bestThumbnailUrl;
+          const orderedFrames =
+            vid.videoFrames.length > 0
+              ? [
+                  ...vid.videoFrames.filter((f) => f.url === pickedUrl),
+                  ...vid.videoFrames.filter((f) => f.url !== pickedUrl),
+                ]
+              : Array.from(new Set([vid.bestThumbnailUrl, vid.thumbnailUrl].filter(Boolean))).map((u) => ({
+                  url: u,
+                  alt: vid.title || 'Short Video Cover',
+                  label: 'Ảnh từ video',
+                  isInVideoFrame: false,
+                }));
+          const images = orderedFrames.map((frame, idx) => ({
+            url: frame.url,
+            alt: frame.alt || vid.title || 'Short Video Cover',
+            label: frame.label,
+            isInVideoFrame: frame.isInVideoFrame,
+            isFeatured: idx === 0,
+            isExternal: !frame.url.startsWith('data:'),
+          }));
+          const { videoDownloadUrl: _omitDl, downloadedMp4: _omitBuf, ...safeVideoPreview } = vid;
           res.json({
             ok: true,
             isShortVideo: true,
@@ -673,6 +701,8 @@ async function startServer() {
             video: safeVideoPreview,
             title: vid.title,
             articleText: vid.description || vid.title,
+            featuredImageUrl: pickedUrl || images[0]?.url || '',
+            videoFrames: vid.videoFrames,
             images,
           });
           return;

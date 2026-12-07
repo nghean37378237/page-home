@@ -41,12 +41,18 @@ import {
   Youtube,
   Play,
   X,
+  Shuffle,
 } from 'lucide-react';
 import {
   parseShortVideoUrl,
   isShortVideoUrl,
   ShortVideoPlatform,
 } from '../utils/shortVideoUrl';
+import {
+  VideoFrameCandidate,
+  pickRandomVideoFrame,
+  isImageDataUrl,
+} from '../utils/videoFramePicker';
 
 interface MoviesWpCategoryItem {
   id: number;
@@ -78,6 +84,8 @@ interface MoviesWpPostItem {
 interface StoryImageCandidate {
   url: string;
   alt: string;
+  label?: string;
+  isInVideoFrame?: boolean;
   isFeatured?: boolean;
   isExternal?: boolean;
 }
@@ -349,10 +357,12 @@ export const MoviesHd4kStoryTab: React.FC<MoviesHd4kStoryTabProps> = ({
     durationSeconds?: number;
     description: string;
     thumbnailUrl: string;
+    videoFrames?: VideoFrameCandidate[];
     isShorts: boolean;
   } | null>(null);
   const [loadingYoutubeMeta, setLoadingYoutubeMeta] = useState(false);
   const [youtubePlotSummary, setYoutubePlotSummary] = useState('');
+  const lastAutoFramedVideoKeyRef = useRef<string>('');
   const [aiTopic, setAiTopic] = useState('');
   const [aiSourceUrl, setAiSourceUrl] = useState('');
   const [aiKeyword, setAiKeyword] = useState('');
@@ -370,9 +380,11 @@ export const MoviesHd4kStoryTab: React.FC<MoviesHd4kStoryTabProps> = ({
     if (!parsedShortVideo) {
       setYoutubePreviewMeta(null);
       setLoadingYoutubeMeta(false);
+      lastAutoFramedVideoKeyRef.current = '';
       return;
     }
 
+    const videoKey = `${parsedShortVideo.platform}:${parsedShortVideo.videoId}`;
     const controller = new AbortController();
     const timer = setTimeout(async () => {
       setLoadingYoutubeMeta(true);
@@ -388,6 +400,19 @@ export const MoviesHd4kStoryTab: React.FC<MoviesHd4kStoryTabProps> = ({
         });
         const data = await parseJsonSafe(res);
         if (!controller.signal.aborted && res.ok && data?.ok && data.video) {
+          const extractedFrames: VideoFrameCandidate[] = Array.isArray(data.videoFrames)
+            ? data.videoFrames
+            : Array.isArray(data.video.videoFrames)
+            ? data.video.videoFrames
+            : [];
+          const pickedFrameUrl = String(
+            data.featuredImageUrl ||
+              data.video.pickedFrameUrl ||
+              data.video.bestThumbnailUrl ||
+              data.video.thumbnailUrl ||
+              (parsedShortVideo.platform === 'youtube' ? parsedShortVideo.thumbnailUrl : '')
+          ).trim();
+
           setYoutubePreviewMeta({
             platform: (data.video.platform || parsedShortVideo.platform) as ShortVideoPlatform,
             videoId: String(data.video.videoId || parsedShortVideo.videoId),
@@ -397,14 +422,29 @@ export const MoviesHd4kStoryTab: React.FC<MoviesHd4kStoryTabProps> = ({
             durationSeconds:
               typeof data.video.durationSeconds === 'number' ? data.video.durationSeconds : undefined,
             description: String(data.video.description || ''),
-            thumbnailUrl: String(
-              data.video.bestThumbnailUrl ||
-                data.video.thumbnailUrl ||
-                (parsedShortVideo.platform === 'youtube' ? parsedShortVideo.thumbnailUrl : '')
-            ),
+            thumbnailUrl: pickedFrameUrl,
+            videoFrames: extractedFrames,
             isShorts:
               parsedShortVideo.platform === 'tiktok' ? true : Boolean(parsedShortVideo.isShorts),
           });
+
+          if (Array.isArray(data.images) && data.images.length > 0) {
+            setStoryImages(data.images);
+          }
+
+          // Automatically pick 1 real in-video frame as the post Featured Image for each new video
+          if (pickedFrameUrl && lastAutoFramedVideoKeyRef.current !== videoKey) {
+            lastAutoFramedVideoKeyRef.current = videoKey;
+            setFeaturedImageUrl(pickedFrameUrl);
+            setFeaturedImageBase64(isImageDataUrl(pickedFrameUrl) ? pickedFrameUrl : '');
+            setFeaturedMediaId(0);
+            setFeaturedImageAlt(
+              String(data.video.title || '') ||
+                (parsedShortVideo.platform === 'tiktok'
+                  ? 'Ảnh cắt từ video TikTok'
+                  : 'Ảnh cắt từ video YouTube Shorts')
+            );
+          }
         }
       } catch {
         // Ignore abort / preview metadata errors; instant preview still displays
@@ -566,6 +606,42 @@ export const MoviesHd4kStoryTab: React.FC<MoviesHd4kStoryTabProps> = ({
       })
     );
   }, []);
+
+  const applySelectedCoverImage = useCallback(
+    (url: string, altText?: string) => {
+      const cleanUrl = String(url || '').trim();
+      if (!cleanUrl) return;
+      setFeaturedImageUrl(cleanUrl);
+      setFeaturedImageBase64(isImageDataUrl(cleanUrl) ? cleanUrl : '');
+      setFeaturedMediaId(0);
+      if (altText !== undefined) {
+        setFeaturedImageAlt(altText);
+      }
+      syncSharedCoverImageAcrossChapters();
+    },
+    [syncSharedCoverImageAcrossChapters]
+  );
+
+  const handlePickRandomVideoFrame = useCallback(() => {
+    const frames = youtubePreviewMeta?.videoFrames || [];
+    if (frames.length === 0) return;
+    const inVideoOnly = frames.filter((f) => f.isInVideoFrame);
+    const pool = inVideoOnly.length >= 2 ? inVideoOnly : frames;
+    const currentIdx = pool.findIndex((f) => f.url === featuredImageUrl);
+    const picked = pickRandomVideoFrame(pool, currentIdx >= 0 ? currentIdx : undefined);
+    if (!picked) return;
+    const chosen = picked.item;
+    applySelectedCoverImage(chosen.url, chosen.alt || youtubePreviewMeta?.title || title);
+    setYoutubePreviewMeta((prev) => (prev ? { ...prev, thumbnailUrl: chosen.url } : prev));
+    const labelText = chosen.label || 'khung hình khác trong video';
+    const noticeLabel = labelText.toLowerCase().includes('trong video')
+      ? labelText
+      : `${labelText} trong video`;
+    setNotice({
+      type: 'success',
+      message: `Đã đổi ngẫu nhiên sang ${noticeLabel} làm ảnh đại diện cho bài.`,
+    });
+  }, [youtubePreviewMeta, featuredImageUrl, applySelectedCoverImage, title]);
 
   const handleUpdateActiveContent = useCallback(
     (nextHtml: string) => {
@@ -910,9 +986,9 @@ export const MoviesHd4kStoryTab: React.FC<MoviesHd4kStoryTabProps> = ({
       }
       if (Array.isArray(data.images) && data.images.length > 0) {
         setStoryImages(data.images);
-        if (!featuredImageUrl) {
-          setFeaturedImageUrl(data.images[0].url);
-          setFeaturedImageAlt(data.images[0].alt || data.title || '');
+        const preferredCover = String(data.featuredImageUrl || data.images[0]?.url || '').trim();
+        if (preferredCover && (data.isShortVideo || !featuredImageUrl)) {
+          applySelectedCoverImage(preferredCover, data.images[0]?.alt || data.title || '');
         }
       }
       setNotice({
@@ -1039,11 +1115,22 @@ export const MoviesHd4kStoryTab: React.FC<MoviesHd4kStoryTabProps> = ({
         .map((c) => c.name)
         .join(', ');
 
-      // For a fresh Short Video generation, let the video's own title, slug, and thumbnail take precedence
+      // For a fresh Short Video generation, keep the already-extracted video frame if present;
+      // otherwise let the server pick a real in-video frame automatically.
+      const currentFrameBelongsToActiveVideo = Boolean(
+        isUsingShortVideo &&
+          featuredImageUrl &&
+          youtubePreviewMeta?.videoFrames?.some((f) => f.url === featuredImageUrl)
+      );
       let lockedTitle = isUsingShortVideo ? '' : title.trim() || '';
       let lockedSlug = isUsingShortVideo ? '' : slug.trim() || '';
-      let lockedCoverUrl = isUsingShortVideo && !featuredImageBase64 ? '' : featuredImageUrl || '';
-      let lockedImages: StoryImageCandidate[] = isUsingShortVideo ? [] : [...storyImages];
+      let lockedCoverUrl = isUsingShortVideo
+        ? currentFrameBelongsToActiveVideo || Boolean(featuredImageBase64)
+          ? featuredImageUrl
+          : ''
+        : featuredImageUrl || '';
+      let lockedImages: StoryImageCandidate[] =
+        isUsingShortVideo && !currentFrameBelongsToActiveVideo ? [] : [...storyImages];
       let lockedVideoPlotSummary = '';
       let lastModel = 'gemini-4-hydrogen';
       const batchWarnings: string[] = [];
@@ -1116,6 +1203,9 @@ export const MoviesHd4kStoryTab: React.FC<MoviesHd4kStoryTabProps> = ({
           }
           const returnedMeta = data.shortVideoMeta || data.youtubeMeta;
           if (returnedMeta && returnedMeta.videoId) {
+            const returnedFrames: VideoFrameCandidate[] = Array.isArray(returnedMeta.videoFrames)
+              ? returnedMeta.videoFrames
+              : [];
             setYoutubePreviewMeta((prev) => ({
               platform: (returnedMeta.platform || parsedActiveVideo?.platform || prev?.platform || 'youtube') as ShortVideoPlatform,
               videoId: String(returnedMeta.videoId),
@@ -1127,7 +1217,14 @@ export const MoviesHd4kStoryTab: React.FC<MoviesHd4kStoryTabProps> = ({
                   ? returnedMeta.durationSeconds
                   : prev?.durationSeconds,
               description: prev?.description || '',
-              thumbnailUrl: String(returnedMeta.thumbnailUrl || prev?.thumbnailUrl || ''),
+              thumbnailUrl: String(
+                lockedCoverUrl ||
+                  returnedMeta.pickedFrameUrl ||
+                  returnedMeta.thumbnailUrl ||
+                  prev?.thumbnailUrl ||
+                  ''
+              ),
+              videoFrames: returnedFrames.length > 0 ? returnedFrames : prev?.videoFrames,
               isShorts: Boolean(returnedMeta.isShorts ?? true),
             }));
           }
@@ -1144,17 +1241,14 @@ export const MoviesHd4kStoryTab: React.FC<MoviesHd4kStoryTabProps> = ({
           if (Array.isArray(data.tags) && data.tags.length > 0) {
             setTagsInput(data.tags.join(', '));
           }
-          const chosenCover = data.featuredImageUrl || data.images?.[0]?.url || lockedCoverUrl || '';
+          const chosenCover = lockedCoverUrl || data.featuredImageUrl || data.images?.[0]?.url || '';
           if (Array.isArray(data.images) && data.images.length > 0) {
             lockedImages = data.images;
             setStoryImages(lockedImages);
           }
           if (chosenCover) {
             lockedCoverUrl = chosenCover;
-            setFeaturedImageUrl(chosenCover);
-            setFeaturedImageBase64('');
-            setFeaturedMediaId(0);
-            setFeaturedImageAlt(lockedTitle || '');
+            applySelectedCoverImage(chosenCover, lockedTitle || '');
           }
         }
 
@@ -1309,6 +1403,7 @@ export const MoviesHd4kStoryTab: React.FC<MoviesHd4kStoryTabProps> = ({
     setTagsInput(draft.tags);
     setSelectedCategories(draft.categories.length > 0 ? draft.categories : [12]);
     setFeaturedImageUrl(draft.featuredImageUrl);
+    setFeaturedImageBase64(isImageDataUrl(draft.featuredImageUrl) ? draft.featuredImageUrl : '');
     setFeaturedMediaId(0);
     setSelectedEmployeeCode(draft.employeeCode || defaultEmployeeCode);
     setStoryStyle(draft.storyStyle || 'emotional_drama');
@@ -2203,8 +2298,17 @@ export const MoviesHd4kStoryTab: React.FC<MoviesHd4kStoryTabProps> = ({
                             </span>
                           </div>
                           <div className="flex flex-wrap items-center gap-2 pt-0.5">
-                            {(youtubePreviewMeta?.thumbnailUrl ||
-                              (parsedShortVideo.platform === 'youtube' ? parsedShortVideo.thumbnailUrl : '')) && (
+                            {youtubePreviewMeta?.videoFrames && youtubePreviewMeta.videoFrames.length > 1 ? (
+                              <button
+                                type="button"
+                                onClick={handlePickRandomVideoFrame}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-semibold cursor-pointer shadow-xs"
+                              >
+                                <Shuffle className="w-3 h-3" />
+                                <span>Đổi Ảnh Ngẫu Nhiên Trong Video</span>
+                              </button>
+                            ) : (youtubePreviewMeta?.thumbnailUrl ||
+                              (parsedShortVideo.platform === 'youtube' ? parsedShortVideo.thumbnailUrl : '')) ? (
                               <button
                                 type="button"
                                 onClick={() => {
@@ -2214,10 +2318,8 @@ export const MoviesHd4kStoryTab: React.FC<MoviesHd4kStoryTabProps> = ({
                                       ? parsedShortVideo.thumbnailUrl
                                       : '');
                                   if (!thumb) return;
-                                  setFeaturedImageUrl(thumb);
-                                  setFeaturedImageBase64('');
-                                  setFeaturedMediaId(0);
-                                  setFeaturedImageAlt(
+                                  applySelectedCoverImage(
+                                    thumb,
                                     youtubePreviewMeta?.title ||
                                       title ||
                                       (parsedShortVideo.platform === 'tiktok'
@@ -2226,9 +2328,9 @@ export const MoviesHd4kStoryTab: React.FC<MoviesHd4kStoryTabProps> = ({
                                   );
                                   setNotice({
                                     type: 'success',
-                                    message: `Đã chọn ảnh thumbnail ${
+                                    message: `Đã chọn ảnh cắt từ video ${
                                       parsedShortVideo.platform === 'tiktok' ? 'TikTok' : 'YouTube Shorts'
-                                    } làm ảnh đại diện cho truyện.`,
+                                    } làm ảnh đại diện cho bài.`,
                                   });
                                 }}
                                 className="inline-flex items-center gap-1 px-2 py-1 rounded bg-white hover:bg-indigo-50 text-indigo-700 border border-indigo-200 text-[11px] font-semibold cursor-pointer"
@@ -2236,7 +2338,7 @@ export const MoviesHd4kStoryTab: React.FC<MoviesHd4kStoryTabProps> = ({
                                 <ImageIcon className="w-3 h-3" />
                                 <span>Dùng làm ảnh bìa</span>
                               </button>
-                            )}
+                            ) : null}
                             <a
                               href={parsedShortVideo.canonicalUrl}
                               target="_blank"
@@ -2247,6 +2349,65 @@ export const MoviesHd4kStoryTab: React.FC<MoviesHd4kStoryTabProps> = ({
                               <span>Mở video gốc</span>
                             </a>
                           </div>
+
+                          {/* Dải khung hình cắt trực tiếp từ video — tự động chọn sẵn 1 ảnh làm ảnh đại diện */}
+                          {youtubePreviewMeta?.videoFrames && youtubePreviewMeta.videoFrames.length > 0 ? (
+                            <div className="pt-2 mt-1 border-t border-slate-200/80 space-y-1.5">
+                              <div className="flex items-center justify-between gap-2 text-[11px]">
+                                <span className="font-semibold text-slate-700">
+                                  Đã tự cắt {youtubePreviewMeta.videoFrames.length} cảnh trong video &amp; chọn sẵn 1 ảnh làm ảnh đại diện:
+                                </span>
+                                <span className="text-emerald-700 font-semibold hidden sm:inline">
+                                  Bấm vào cảnh bất kỳ để đổi
+                                </span>
+                              </div>
+                              <div className="grid grid-cols-4 gap-1.5" data-testid="video-frame-strip">
+                                {youtubePreviewMeta.videoFrames.slice(0, 4).map((frame, fIdx) => {
+                                  const isSelectedFrame = featuredImageUrl === frame.url;
+                                  return (
+                                    <button
+                                      key={`${frame.label || fIdx}-${fIdx}`}
+                                      type="button"
+                                      onClick={() => {
+                                        applySelectedCoverImage(
+                                          frame.url,
+                                          frame.alt || youtubePreviewMeta.title || title
+                                        );
+                                        setYoutubePreviewMeta((prev) =>
+                                          prev ? { ...prev, thumbnailUrl: frame.url } : prev
+                                        );
+                                      }}
+                                      aria-label={`Chọn ${frame.label || `Cảnh ${fIdx + 1}`} làm ảnh đại diện`}
+                                      className={`relative rounded-md overflow-hidden border text-left transition-all cursor-pointer group ${
+                                        isSelectedFrame
+                                          ? 'border-indigo-600 ring-2 ring-indigo-300 shadow-xs'
+                                          : 'border-slate-200 hover:border-indigo-400 opacity-85 hover:opacity-100'
+                                      }`}
+                                    >
+                                      <img
+                                        src={frame.url}
+                                        alt={frame.alt || `Cảnh ${fIdx + 1}`}
+                                        referrerPolicy="no-referrer"
+                                        className="w-full h-16 object-cover object-[50%_22%] bg-slate-900"
+                                      />
+                                      <span className="absolute bottom-0 inset-x-0 px-1 py-0.5 bg-slate-950/75 text-white text-[9px] font-medium truncate">
+                                        {frame.label || `Cảnh ${fIdx + 1}`}
+                                      </span>
+                                      {isSelectedFrame && (
+                                        <span className="absolute top-1 right-1 px-1 py-0.5 rounded bg-indigo-600 text-white text-[9px] font-bold leading-none shadow-xs">
+                                          ✓ Bìa
+                                        </span>
+                                      )}
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            </div>
+                          ) : loadingYoutubeMeta ? (
+                            <p className="text-[11px] text-slate-500 pt-1">
+                              Đang trích xuất ảnh ngẫu nhiên từ bên trong video để làm ảnh đại diện...
+                            </p>
+                          ) : null}
                         </div>
                       </div>
                     )}
@@ -2804,6 +2965,7 @@ export const MoviesHd4kStoryTab: React.FC<MoviesHd4kStoryTabProps> = ({
                               <img
                                 src={featuredImageUrl}
                                 alt={featuredImageAlt || title}
+                                referrerPolicy="no-referrer"
                                 className="w-full max-h-80 object-cover rounded-lg border border-slate-200"
                               />
                               <p className="text-[11px] text-slate-500 text-center mt-1">
@@ -2870,25 +3032,29 @@ export const MoviesHd4kStoryTab: React.FC<MoviesHd4kStoryTabProps> = ({
                         const isCover = featuredImageUrl === img.url;
                         return (
                           <div
-                            key={`${img.url}-${idx}`}
+                            key={`${img.label || idx}-${idx}`}
                             className={`rounded-lg border overflow-hidden bg-slate-50 ${
                               isCover ? 'border-indigo-500 ring-2 ring-indigo-200' : 'border-slate-200'
                             }`}
                           >
-                            <img
-                              src={img.url}
-                              alt={img.alt || 'Story'}
-                              className="w-full h-24 object-cover"
-                            />
+                            <div className="relative">
+                              <img
+                                src={img.url}
+                                alt={img.alt || 'Story'}
+                                referrerPolicy="no-referrer"
+                                className="w-full h-24 object-cover"
+                              />
+                              {img.label && (
+                                <span className="absolute bottom-1 left-1 px-1.5 py-0.5 rounded bg-slate-950/75 text-white text-[9px] font-semibold">
+                                  {img.label}
+                                </span>
+                              )}
+                            </div>
                             <div className="p-1.5">
                               <button
                                 type="button"
                                 onClick={() => {
-                                  setFeaturedImageUrl(img.url);
-                                  setFeaturedImageBase64('');
-                                  setFeaturedMediaId(0);
-                                  setFeaturedImageAlt(img.alt || title);
-                                  syncSharedCoverImageAcrossChapters();
+                                  applySelectedCoverImage(img.url, img.alt || title);
                                 }}
                                 className={`w-full py-1 rounded text-[10px] font-bold cursor-pointer ${
                                   isCover
@@ -3147,11 +3313,12 @@ export const MoviesHd4kStoryTab: React.FC<MoviesHd4kStoryTabProps> = ({
               </div>
 
               {featuredImageUrl ? (
-                <div className="relative rounded-lg overflow-hidden border border-slate-200">
+                <div className="relative rounded-lg overflow-hidden border border-slate-200" data-testid="featured-cover-preview">
                   <img
                     src={featuredImageUrl}
-                    alt={featuredImageAlt || title}
-                    className="w-full h-44 object-cover"
+                    alt={featuredImageAlt || title || 'Ảnh đại diện bài viết'}
+                    referrerPolicy="no-referrer"
+                    className="w-full h-48 object-cover object-[50%_22%]"
                   />
                   <button
                     type="button"
@@ -3171,6 +3338,17 @@ export const MoviesHd4kStoryTab: React.FC<MoviesHd4kStoryTabProps> = ({
                   <ImageIcon className="w-6 h-6 mb-1" />
                   <span>Chưa chọn ảnh bìa truyện</span>
                 </div>
+              )}
+
+              {youtubePreviewMeta?.videoFrames && youtubePreviewMeta.videoFrames.length > 1 && (
+                <button
+                  type="button"
+                  onClick={handlePickRandomVideoFrame}
+                  className="w-full inline-flex items-center justify-center gap-1.5 py-2 px-3 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-800 border border-indigo-200 text-xs font-bold cursor-pointer"
+                >
+                  <Shuffle className="w-3.5 h-3.5" />
+                  <span>Đổi Ảnh Ngẫu Nhiên Trong Video</span>
+                </button>
               )}
 
               <input
