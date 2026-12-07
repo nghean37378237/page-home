@@ -38,6 +38,8 @@ import {
   sanitizeStoryTitle,
   isGenericOrWeakStoryTitle,
   deriveFallbackStoryTitle,
+  deriveFallbackStorySummary,
+  buildFullStoryDigestForSummary,
 } from '../utils/storyTitleHelper';
 
 const execFileAsync = promisify(execFile);
@@ -48,7 +50,8 @@ const DEFAULT_MOVIES_LOGIN_URL =
 const DEFAULT_MOVIES_USER = process.env.MOVIESHD4K_USERNAME || 'admin';
 const DEFAULT_MOVIES_PASS = process.env.MOVIESHD4K_PASSWORD || 'Biencualo8282$$';
 
-const STORY_AI_MODEL = 'gemini-4-hydrogen'; // Free-tier Gemini model
+const STORY_AI_MODEL = 'gemini-4-hydrogen'; // Primary Free-tier Gemini model
+const STORY_AI_BACKUP_MODEL = 'gemini-2.5-flash'; // Automatic fallback if primary hits transient error/quota
 
 interface MoviesWpAuthSession {
   cookieHeader: string;
@@ -2014,23 +2017,43 @@ Current assignment: Write EXACTLY ${batchTotal} connected chapters (Chapters ${b
           ]
         : `${promptInputText}\n\n${baseWriteDirective}`;
 
-      const response = await ai.models.generateContent({
-        model: STORY_AI_MODEL,
-        contents: contentsPayload,
-        config: {
-          systemInstruction,
-          responseMimeType: 'application/json',
-          responseSchema: storyResponseSchema,
-        },
-      });
-
-      const rawJson = (response.text || '').trim();
-      if (rawJson) {
-        applyParsedStoryJson(rawJson);
-        if (tiktokVideoStreamUnavailable) {
-          warning =
-            'Không tải được trực tiếp luồng MP4 của video TikTok này — AI đã viết truyện dựa trên mô tả/tiêu đề video và ghi chú của bạn.';
+      let rawJson = '';
+      try {
+        const response = await ai.models.generateContent({
+          model: STORY_AI_MODEL,
+          contents: contentsPayload,
+          config: {
+            systemInstruction,
+            responseMimeType: 'application/json',
+            responseSchema: storyResponseSchema,
+          },
+        });
+        rawJson = (response.text || '').trim();
+        if (rawJson) {
+          applyParsedStoryJson(rawJson);
         }
+      } catch (primaryErr: any) {
+        // Automatic retry on backup Gemini model before falling back
+        const backupRes = await ai.models.generateContent({
+          model: STORY_AI_BACKUP_MODEL,
+          contents: contentsPayload,
+          config: {
+            systemInstruction,
+            responseMimeType: 'application/json',
+            responseSchema: storyResponseSchema,
+          },
+        });
+        rawJson = (backupRes.text || '').trim();
+        if (rawJson) {
+          applyParsedStoryJson(rawJson);
+        } else {
+          throw primaryErr;
+        }
+      }
+
+      if (usedGemini && tiktokVideoStreamUnavailable) {
+        warning =
+          'Không tải được trực tiếp luồng MP4 của video TikTok này — AI đã viết truyện dựa trên mô tả/tiêu đề video và ghi chú của bạn.';
       }
     } catch (err: any) {
       if (typeof err?.statusCode === 'number') {
@@ -2049,7 +2072,7 @@ Current assignment: Write EXACTLY ${batchTotal} connected chapters (Chapters ${b
         if (hasUsableTextMetadata) {
           try {
             const textRetryRes = await ai.models.generateContent({
-              model: STORY_AI_MODEL,
+              model: STORY_AI_BACKUP_MODEL,
               contents: `${promptInputText}\n\nBased faithfully on the ${platformLabelEn} video title, creator, description, and user notes above, fill "videoPlotSummary" and ${baseWriteDirective}`,
               config: {
                 systemInstruction,
@@ -2188,6 +2211,7 @@ Current assignment: Write EXACTLY ${batchTotal} connected chapters (Chapters ${b
 
 export async function generateStoryTitleWithAi(params: {
   content?: string;
+  chapters?: { chapterNumber?: number; heading?: string; contentHtml: string }[];
   topic?: string;
   videoPlotSummary?: string;
   videoTitle?: string;
@@ -2199,18 +2223,23 @@ export async function generateStoryTitleWithAi(params: {
   usedGemini: boolean;
   title: string;
   slug: string;
+  summary: string;
+  excerpt: string;
 }> {
   const language: 'en' | 'vi' = params.language === 'vi' ? 'vi' : 'en';
   const storyStyle: StoryStyleKey = params.storyStyle || 'emotional_drama';
-  const plainContent = stripHtmlTags(params.content || '').slice(0, 4500);
+  const storyDigest =
+    Array.isArray(params.chapters) && params.chapters.length > 0
+      ? buildFullStoryDigestForSummary(params.chapters, 5200)
+      : buildFullStoryDigestForSummary(params.content || '', 5200);
   const plotSummary = String(params.videoPlotSummary || '').trim().slice(0, 2000);
   const topic = String(params.topic || '').trim().slice(0, 1500);
   const videoTitle = String(params.videoTitle || '').trim().slice(0, 300);
   const currentTitle = String(params.currentTitle || '').trim();
 
-  if (!plainContent && !plotSummary && !topic && !videoTitle) {
+  if (!storyDigest && !plotSummary && !topic && !videoTitle) {
     throw createHttpError(
-      'Cần có nội dung truyện, cốt truyện hoặc link video để AI đặt tiêu đề riêng cho câu chuyện.',
+      'Cần có nội dung truyện, cốt truyện hoặc link video để AI tóm tắt và đặt tiêu đề riêng cho câu chuyện.',
       400
     );
   }
@@ -2218,73 +2247,104 @@ export async function generateStoryTitleWithAi(params: {
   const ai = createFreeGeminiClient();
   let usedGemini = false;
   let finalTitle = '';
+  let finalSummary = '';
 
   if (ai) {
-    try {
-      const styleGuide = STORY_STYLE_DESCRIPTIONS[storyStyle][language];
-      const promptLines = [
-        plotSummary ? `Video Plot Summary:\n${plotSummary}` : '',
-        topic ? `Story Premise / Notes:\n${topic}` : '',
-        videoTitle ? `Source Video Caption (reference only — write a better story headline):\n${videoTitle}` : '',
-        plainContent ? `Story Excerpt:\n${plainContent}` : '',
-        currentTitle
-          ? `Current Title (create a FRESH, distinctly different headline — do NOT repeat this):\n${currentTitle}`
-          : '',
-      ]
-        .filter(Boolean)
-        .join('\n\n');
+    const styleGuide = STORY_STYLE_DESCRIPTIONS[storyStyle][language];
+    const promptLines = [
+      plotSummary ? `Verified Video / Story Plot:\n${plotSummary}` : '',
+      topic ? `User Premise / Notes:\n${topic}` : '',
+      videoTitle ? `Raw Source Caption (DO NOT copy verbatim or keep cut-off words):\n${videoTitle}` : '',
+      storyDigest ? `Completed Story Digest (Opening, Middle & Ending):\n${storyDigest}` : '',
+      currentTitle && !isGenericOrWeakStoryTitle(currentTitle)
+        ? `Previous Title (generate a FRESH, distinct, even stronger complete headline — do NOT repeat this):\n${currentTitle}`
+        : '',
+    ]
+      .filter(Boolean)
+      .join('\n\n');
 
-      const systemInstruction =
-        language === 'vi'
-          ? `Bạn là biên tập viên đặt tiêu đề truyện dài kỳ chuyên nghiệp cho https://movieshd4k.com/.
-Hãy đặt ĐÚNG 1 tiêu đề truyện độc nhất, cuốn hút, rõ nhân vật và nút thắt kịch tính riêng của câu chuyện này (gọn súc tích 8–16 từ, dưới 105 ký tự, tự nhiên, không emoji, không #hashtag, không dấu ngoặc kép thừa, kết thúc trọn vẹn ý nghĩa). TUYỆT ĐỐI KHÔNG dùng tiêu đề chung chung như "Câu chuyện đặc biệt hôm nay". Phong cách: ${styleGuide}.`
-          : `You are a senior serialized-fiction headline editor for https://movieshd4k.com/.
-Write ONE brand-new, gripping, curiosity-driven serialized story headline tailored uniquely to THIS story's specific characters, emotional conflict, and twist (crisp 8–16 words, under 110 characters, natural Title Case, zero emojis, zero #hashtags, complete grammatical sentence/headline). NEVER use generic titles like "A Story Worth Remembering". Style: ${styleGuide}.`;
+    const systemInstruction =
+      language === 'vi'
+        ? `Bạn là tổng biên tập truyện dài kỳ chuyên nghiệp cho https://movieshd4k.com/.
+Truyện đã viết xong. Hãy đọc toàn bộ mạch truyện (mở đầu, cao trào, kết thúc) và thực hiện ĐỒNG THỜI 2 việc:
+1. "summary": Viết đoạn TÓM TẮT CÂU CHUYỆN thật cuốn hút trong 2–3 câu hoàn chỉnh (45–85 từ), nêu rõ nhân vật chính, biến cố lớn nhất và nút thắt cảm xúc khiến người đọc muốn bấm đọc ngay (không chép câu mở đầu chung chung).
+2. "title": Từ chính đoạn tóm tắt đó, đặt ĐÚNG 1 TIÊU ĐỀ TRUYỆN hoàn chỉnh, độc nhất và trọn nghĩa (8–16 từ, dưới 105 ký tự, tự nhiên, không emoji, không #hashtag, TUYỆT ĐỐI không kết thúc lửng bằng giới từ/từ nối như "trước mặt", "khi", "của", "và"). TUYỆT ĐỐI KHÔNG dùng tiêu đề chung chung như "Câu chuyện đặc biệt hôm nay".
+Phong cách: ${styleGuide}.`
+        : `You are the chief serialized-fiction editor for https://movieshd4k.com/.
+The story is now complete. Read the entire finished story arc (opening, conflict, climax, resolution) and do BOTH tasks together:
+1. "summary": Write a crisp, gripping 2–3 sentence STORY SUMMARY (45–80 words) capturing the protagonist, central betrayal/conflict, and emotional turning point that hooks readers immediately (never generic filler).
+2. "title": Directly from that completed story and summary, craft ONE brand-new, complete, self-contained serialized-story HEADLINE (8–16 words, under 110 characters, natural Title Case, zero emojis, zero #hashtags). It MUST be a grammatically COMPLETE headline — NEVER trailing off on a preposition, article, or unfinished phrase (like "...in Front" or "...Opened The"), and NEVER generic like "A Story Worth Remembering".
+Style: ${styleGuide}.`;
 
-      const response = await ai.models.generateContent({
-        model: STORY_AI_MODEL,
-        contents: `${promptLines}\n\nReturn strictly valid JSON with "title" and "slug" in ${
-          language === 'vi' ? 'Vietnamese' : 'English'
-        }.`,
-        config: {
-          systemInstruction,
-          responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              title: {
-                type: Type.STRING,
-                description:
-                  'A unique, gripping, complete story headline (8-16 words, under 110 chars) specific to this exact story. No emojis or hashtags.',
-              },
-              slug: {
-                type: Type.STRING,
-                description: 'Lowercase URL slug derived from title.',
-              },
-            },
-            required: ['title', 'slug'],
-          },
+    const responseSchema = {
+      type: Type.OBJECT,
+      properties: {
+        summary: {
+          type: Type.STRING,
+          description:
+            'A compelling 2-3 sentence summary (45-80 words) of the completed story capturing main characters, conflict, and hook.',
         },
-      });
+        title: {
+          type: Type.STRING,
+          description:
+            'A unique, gripping, grammatically COMPLETE story headline (8-16 words, under 110 chars) derived from the summary. Never ends on a dangling word. No emojis or hashtags.',
+        },
+        slug: {
+          type: Type.STRING,
+          description: 'Lowercase URL slug matching the final title.',
+        },
+      },
+      required: ['summary', 'title', 'slug'],
+    };
 
-      const raw = (response.text || '').trim();
-      if (raw) {
-        const parsed = JSON.parse(raw);
-        const cleaned = sanitizeStoryTitle(String(parsed.title || ''), 155);
-        if (cleaned && !isGenericOrWeakStoryTitle(cleaned)) {
-          finalTitle = cleaned;
-          usedGemini = true;
+    const modelsToTry = [STORY_AI_MODEL, STORY_AI_BACKUP_MODEL];
+    for (const modelName of modelsToTry) {
+      try {
+        const response = await ai.models.generateContent({
+          model: modelName,
+          contents: `${promptLines}\n\nFirst write the 2-3 sentence "summary" of the completed story, then craft the complete, gripping "title" and matching "slug" in ${
+            language === 'vi' ? 'Vietnamese' : 'English'
+          }. Return strictly valid JSON.`,
+          config: {
+            systemInstruction,
+            responseMimeType: 'application/json',
+            responseSchema,
+          },
+        });
+
+        const raw = (response.text || '').trim();
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          const cleanedSummary = String(parsed.summary || '').replace(/\s+/g, ' ').trim();
+          const cleanedTitle = sanitizeStoryTitle(String(parsed.title || ''), 155);
+          if (cleanedSummary.length >= 25) {
+            finalSummary = cleanedSummary;
+          }
+          if (cleanedTitle && !isGenericOrWeakStoryTitle(cleanedTitle)) {
+            finalTitle = cleanedTitle;
+            usedGemini = true;
+            break;
+          }
         }
+      } catch {
+        // Try backup model next
       }
-    } catch {
-      // Fallback cleanly below
     }
+  }
+
+  if (!finalSummary) {
+    finalSummary = deriveFallbackStorySummary({
+      plotSummary,
+      sourceText: storyDigest,
+      topic,
+      language,
+    });
   }
 
   if (!finalTitle || isGenericOrWeakStoryTitle(finalTitle)) {
     finalTitle = deriveFallbackStoryTitle({
-      plotSummary,
-      sourceText: plainContent,
+      plotSummary: finalSummary || plotSummary,
+      sourceText: storyDigest,
       videoTitle,
       topic,
       language,
@@ -2297,6 +2357,8 @@ Write ONE brand-new, gripping, curiosity-driven serialized story headline tailor
     usedGemini,
     title: finalTitle,
     slug: finalSlug,
+    summary: finalSummary || finalTitle,
+    excerpt: finalSummary || finalTitle,
   };
 }
 

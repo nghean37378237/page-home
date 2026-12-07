@@ -1088,7 +1088,7 @@ export const MoviesHd4kStoryTab: React.FC<MoviesHd4kStoryTabProps> = ({
     }
 
     const totalTargetChapters = Math.max(2, Math.min(30, Math.round(Number(chapterCount) || 5)));
-    const BATCH_SIZE = totalTargetChapters <= 5 ? totalTargetChapters : 4;
+    const BATCH_SIZE = totalTargetChapters <= 3 ? totalTargetChapters : 3;
 
     setAiLoading(true);
     setNotice(null);
@@ -1285,14 +1285,69 @@ export const MoviesHd4kStoryTab: React.FC<MoviesHd4kStoryTabProps> = ({
         }
       }
 
+      // Bước hoàn tất sau khi viết xong toàn bộ câu chuyện:
+      // AI đọc lại toàn bộ các chương đã viết để TÓM TẮT CÂU CHUYỆN & ĐẶT TIÊU ĐỀ HOÀN CHỈNH (tránh tiêu đề cắt lửng hoặc chung chung)
+      if (accumulatedChapters.length > 0 || content.trim()) {
+        setPublishProgress(
+          'Đang đọc lại toàn bộ truyện đã viết để tóm tắt nội dung & đặt tiêu đề hoàn chỉnh...'
+        );
+        try {
+          const finalizeRes = await fetch('/api/movieshd4k-publish', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              action: 'summarize_and_title',
+              chapters: accumulatedChapters.map((c) => ({
+                chapterNumber: c.chapterNumber,
+                heading: c.heading,
+                contentHtml: c.contentHtml,
+              })),
+              content: accumulatedChapters.length === 0 ? content : '',
+              topic: aiTopic,
+              videoPlotSummary: lockedVideoPlotSummary,
+              videoTitle: youtubePreviewMeta?.title || '',
+              currentTitle: previousTitleSnapshot || '',
+              language: aiLanguage,
+              storyStyle,
+            }),
+          });
+          const finalizeData = await parseJsonSafe(finalizeRes);
+          if (finalizeRes.ok && finalizeData?.ok) {
+            if (finalizeData.title) {
+              const finalTitle = String(finalizeData.title).trim();
+              const finalSlug = String(finalizeData.slug || slugifyStoryText(finalTitle));
+              lockedTitle = finalTitle;
+              lockedSlug = finalSlug;
+              setTitle(finalTitle);
+              setSlug(finalSlug);
+              setAutoSlug(true);
+              if (accumulatedChapters.length > 0) {
+                const syncedChapters = accumulatedChapters.map((ch) => ({
+                  ...ch,
+                  slug: ch.chapterNumber === 1 ? finalSlug : `${finalSlug}-chuong-${ch.chapterNumber}`,
+                }));
+                accumulatedChapters.splice(0, accumulatedChapters.length, ...syncedChapters);
+                setStoryChapters([...syncedChapters]);
+              }
+            }
+            const finalSummary = String(finalizeData.summary || finalizeData.excerpt || '').trim();
+            if (finalSummary) {
+              setExcerpt(finalSummary);
+            }
+          }
+        } catch {
+          // Keep the initial title/excerpt if the finalization call fails transiently
+        }
+      }
+
       setNotice({
         type: batchWarnings.length > 0 ? 'info' : 'success',
         message:
           batchWarnings.length > 0
-            ? batchWarnings[0]
+            ? `${batchWarnings[0]} · Đã tóm tắt & đặt tiêu đề: "${lockedTitle || title}"`
             : isUsingShortVideo
-            ? `Đã xem nội dung video ${activePlatformLabel} & sáng tác xong ${accumulatedChapters.length || totalTargetChapters} chương liên kết (~500 từ/chương · tự lấy ảnh bìa từ video) bằng Gemini (${lastModel}).`
-            : `Đã sáng tác xong ${accumulatedChapters.length || totalTargetChapters} chương liên kết (mỗi chương ~500 từ · Chương 1 là Nội dung chính · dùng chung 1 ảnh đại diện) bằng Gemini Free Tier (${lastModel}).`,
+            ? `Đã viết xong ${accumulatedChapters.length || totalTargetChapters} chương từ video ${activePlatformLabel}, tự tóm tắt nội dung & đặt tiêu đề: "${lockedTitle || title}".`
+            : `Đã viết xong ${accumulatedChapters.length || totalTargetChapters} chương (~500 từ/chương), tự tóm tắt nội dung & đặt tiêu đề: "${lockedTitle || title}".`,
       });
     } catch (err: any) {
       setNotice({ type: 'error', message: err?.message || 'Lỗi khi viết truyện AI' });
@@ -1303,11 +1358,12 @@ export const MoviesHd4kStoryTab: React.FC<MoviesHd4kStoryTabProps> = ({
   };
 
   const handleGenerateTitleOnly = async () => {
+    const syncedChapters = storyChapters.map((ch, idx) =>
+      idx === activeChapterIndex ? { ...ch, contentHtml: content } : ch
+    );
     const combinedStoryText =
-      storyChapters.length > 0
-        ? storyChapters
-            .map((ch, idx) => (idx === activeChapterIndex ? content : ch.contentHtml))
-            .join('\n')
+      syncedChapters.length > 0
+        ? syncedChapters.map((ch) => ch.contentHtml).join('\n')
         : content;
 
     if (
@@ -1318,7 +1374,7 @@ export const MoviesHd4kStoryTab: React.FC<MoviesHd4kStoryTabProps> = ({
     ) {
       setNotice({
         type: 'error',
-        message: 'Hãy nhập nội dung truyện, ý tưởng hoặc dán link video trước để AI đặt tiêu đề riêng cho truyện.',
+        message: 'Hãy nhập nội dung truyện, ý tưởng hoặc dán link video trước để AI tóm tắt & đặt tiêu đề riêng.',
       });
       return;
     }
@@ -1330,8 +1386,16 @@ export const MoviesHd4kStoryTab: React.FC<MoviesHd4kStoryTabProps> = ({
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          action: 'generate_title',
-          content: combinedStoryText,
+          action: 'summarize_and_title',
+          chapters:
+            syncedChapters.length > 0
+              ? syncedChapters.map((c) => ({
+                  chapterNumber: c.chapterNumber,
+                  heading: c.heading,
+                  contentHtml: c.contentHtml,
+                }))
+              : undefined,
+          content: syncedChapters.length === 0 ? combinedStoryText : '',
           topic: aiTopic,
           videoPlotSummary: youtubePlotSummary,
           videoTitle: youtubePreviewMeta?.title || '',
@@ -1342,13 +1406,17 @@ export const MoviesHd4kStoryTab: React.FC<MoviesHd4kStoryTabProps> = ({
       });
       const data = await parseJsonSafe(res);
       if (!res.ok || !data?.ok || !data.title) {
-        throw new Error(data?.error || 'Không thể tạo tiêu đề truyện mới');
+        throw new Error(data?.error || 'Không thể tóm tắt và đặt tiêu đề truyện mới');
       }
       const nextTitle = String(data.title).trim();
       const nextSlug = String(data.slug || slugifyStoryText(nextTitle));
+      const nextSummary = String(data.summary || data.excerpt || '').trim();
       setTitle(nextTitle);
       setSlug(nextSlug);
       setAutoSlug(true);
+      if (nextSummary) {
+        setExcerpt(nextSummary);
+      }
       if (storyChapters.length > 0 && nextSlug) {
         setStoryChapters((prev) =>
           prev.map((ch) => ({
@@ -1359,10 +1427,10 @@ export const MoviesHd4kStoryTab: React.FC<MoviesHd4kStoryTabProps> = ({
       }
       setNotice({
         type: 'success',
-        message: `Đã đặt tiêu đề mới riêng cho câu chuyện: "${nextTitle}"`,
+        message: `Đã tóm tắt câu chuyện & đặt tiêu đề mới: "${nextTitle}"`,
       });
     } catch (err: any) {
-      setNotice({ type: 'error', message: err?.message || 'Lỗi khi đặt tiêu đề tự động' });
+      setNotice({ type: 'error', message: err?.message || 'Lỗi khi tóm tắt & đặt tiêu đề tự động' });
     } finally {
       setGeneratingTitle(false);
     }
@@ -1627,18 +1695,33 @@ export const MoviesHd4kStoryTab: React.FC<MoviesHd4kStoryTabProps> = ({
     setPublishProgress(null);
 
     try {
-      // Nếu tiêu đề còn trống hoặc là tiêu đề chung chung mặc định -> tự động đặt tiêu đề riêng cho câu chuyện trước khi đăng
+      // Nếu tiêu đề còn trống/chưa hoàn chỉnh hoặc tóm tắt trống -> tự động đọc lại toàn bộ truyện để tóm tắt & đặt tiêu đề hoàn chỉnh trước khi đăng
       let resolvedTitle = title.trim();
       let resolvedSlug = slug.trim();
-      if (!resolvedTitle || isGenericOrWeakStoryTitle(resolvedTitle)) {
-        setPublishProgress('Đang tự động đặt tiêu đề riêng cho câu chuyện trước khi xuất bản...');
+      let resolvedExcerpt = excerpt.trim();
+      const needsAutoSummaryOrTitle =
+        !resolvedTitle ||
+        isGenericOrWeakStoryTitle(resolvedTitle) ||
+        !resolvedExcerpt ||
+        /the room fell completely silent/i.test(resolvedExcerpt);
+
+      if (needsAutoSummaryOrTitle) {
+        setPublishProgress('Đang tự động tóm tắt câu chuyện & đặt tiêu đề hoàn chỉnh trước khi xuất bản...');
         try {
           const titleRes = await fetch('/api/movieshd4k-publish', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
-              action: 'generate_title',
-              content: mainChapterContent,
+              action: 'summarize_and_title',
+              chapters:
+                activeSyncedChapters.length > 0
+                  ? activeSyncedChapters.map((c) => ({
+                      chapterNumber: c.chapterNumber,
+                      heading: c.heading,
+                      contentHtml: c.contentHtml,
+                    }))
+                  : undefined,
+              content: activeSyncedChapters.length === 0 ? mainChapterContent : '',
               topic: aiTopic,
               videoPlotSummary: youtubePlotSummary,
               videoTitle: youtubePreviewMeta?.title || '',
@@ -1648,12 +1731,19 @@ export const MoviesHd4kStoryTab: React.FC<MoviesHd4kStoryTabProps> = ({
             }),
           });
           const titleData = await parseJsonSafe(titleRes);
-          if (titleRes.ok && titleData?.ok && titleData.title) {
-            resolvedTitle = String(titleData.title).trim();
-            resolvedSlug = String(titleData.slug || slugifyStoryText(resolvedTitle));
-            setTitle(resolvedTitle);
-            setSlug(resolvedSlug);
-            setAutoSlug(true);
+          if (titleRes.ok && titleData?.ok) {
+            if ((!resolvedTitle || isGenericOrWeakStoryTitle(resolvedTitle)) && titleData.title) {
+              resolvedTitle = String(titleData.title).trim();
+              resolvedSlug = String(titleData.slug || slugifyStoryText(resolvedTitle));
+              setTitle(resolvedTitle);
+              setSlug(resolvedSlug);
+              setAutoSlug(true);
+            }
+            const nextSummary = String(titleData.summary || titleData.excerpt || '').trim();
+            if (nextSummary && (!resolvedExcerpt || /the room fell completely silent/i.test(resolvedExcerpt))) {
+              resolvedExcerpt = nextSummary;
+              setExcerpt(nextSummary);
+            }
           }
         } catch {
           // Will validate resolvedTitle below
@@ -1735,7 +1825,7 @@ export const MoviesHd4kStoryTab: React.FC<MoviesHd4kStoryTabProps> = ({
           postType,
           title: resolvedTitle,
           content: finalMainHtml,
-          excerpt: excerpt.trim(),
+          excerpt: resolvedExcerpt,
           slug: resolvedSlug,
           status: publishStatus,
           categories: selectedCategories.length > 0 ? selectedCategories : [12],
@@ -2810,7 +2900,7 @@ export const MoviesHd4kStoryTab: React.FC<MoviesHd4kStoryTabProps> = ({
               </div>
 
               <div className="p-4 space-y-3">
-                {/* Tiêu đề & Slug */}
+                {/* Tiêu đề, Tóm tắt & Slug */}
                 <div className="space-y-2">
                   <div className="flex flex-col sm:flex-row gap-2">
                     <input
@@ -2818,20 +2908,47 @@ export const MoviesHd4kStoryTab: React.FC<MoviesHd4kStoryTabProps> = ({
                       value={title}
                       onChange={(e) => setTitle(e.target.value)}
                       data-testid="story-title-input"
-                      placeholder="Tiêu đề truyện cuốn hút (AI tự đặt riêng cho từng câu chuyện hoặc tự nhập...)"
+                      placeholder="Tiêu đề truyện cuốn hút (tự tóm tắt & đặt tiêu đề sau khi viết xong...)"
                       className="flex-1 min-w-0 px-3.5 py-2.5 text-sm font-bold rounded-lg border border-slate-300 text-slate-900 focus:outline-hidden focus:ring-2 focus:ring-indigo-500"
                     />
                     <button
                       type="button"
                       onClick={() => void handleGenerateTitleOnly()}
                       disabled={generatingTitle || aiLoading}
-                      aria-label="AI tự đặt tiêu đề cho câu chuyện"
-                      title="AI đọc nội dung câu chuyện này và tự đặt 1 tiêu đề mới thật cuốn hút"
-                      className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 rounded-lg bg-indigo-50 hover:bg-indigo-100 disabled:opacity-60 text-indigo-800 border border-indigo-200 text-xs font-bold whitespace-nowrap cursor-pointer transition-colors shrink-0"
+                      aria-label="AI tóm tắt câu chuyện và đặt tiêu đề"
+                      title="AI đọc toàn bộ truyện đã viết để tóm tắt nội dung và đặt 1 tiêu đề hoàn chỉnh"
+                      className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white text-xs font-bold whitespace-nowrap cursor-pointer transition-colors shrink-0 shadow-xs"
                     >
                       <Sparkles className={`w-3.5 h-3.5 ${generatingTitle ? 'animate-spin' : ''}`} />
-                      <span>{generatingTitle ? 'Đang đặt tiêu đề...' : 'AI Đặt Tiêu Đề'}</span>
+                      <span>{generatingTitle ? 'Đang tóm tắt & đặt tiêu đề...' : 'Tóm Tắt & Đặt Tiêu Đề'}</span>
                     </button>
+                  </div>
+
+                  {/* Tóm tắt câu chuyện (tự động điền sau khi viết xong & dùng làm Sapo/Excerpt khi đăng) */}
+                  <div className="rounded-lg bg-slate-50 border border-slate-200 px-3 py-2 space-y-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <label
+                        htmlFor="story-summary-input"
+                        className="text-[11px] font-bold text-slate-700 flex items-center gap-1.5"
+                      >
+                        <FileText className="w-3.5 h-3.5 text-indigo-600" />
+                        <span>Tóm Tắt Câu Chuyện (Tự động sau khi viết xong · Dùng làm mô tả đăng bài)</span>
+                      </label>
+                      {excerpt.trim() && (
+                        <span className="text-[10px] font-medium text-emerald-700">
+                          {excerpt.trim().split(/\s+/).filter(Boolean).length} từ
+                        </span>
+                      )}
+                    </div>
+                    <textarea
+                      id="story-summary-input"
+                      data-testid="story-summary-input"
+                      rows={2}
+                      value={excerpt}
+                      onChange={(e) => setExcerpt(e.target.value)}
+                      placeholder="Sau khi viết xong truyện, AI sẽ tự tóm tắt mạch truyện & đặt tiêu đề hoàn chỉnh ở trên..."
+                      className="w-full px-2.5 py-1.5 text-xs leading-relaxed rounded-md border border-slate-200 bg-white text-slate-800 focus:outline-hidden focus:ring-2 focus:ring-indigo-500"
+                    />
                   </div>
 
                   <div className="flex flex-wrap items-center gap-2 text-xs">

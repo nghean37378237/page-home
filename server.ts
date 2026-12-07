@@ -756,9 +756,10 @@ async function startServer() {
         return;
       }
 
-      if (action === 'generate_title') {
+      if (action === 'generate_title' || action === 'summarize_and_title') {
         const result = await generateStoryTitleWithAi({
           content: body.content ? String(body.content) : '',
+          chapters: Array.isArray(body.chapters) ? body.chapters : undefined,
           topic: body.topic ? String(body.topic) : '',
           videoPlotSummary: body.videoPlotSummary ? String(body.videoPlotSummary) : '',
           videoTitle: body.videoTitle ? String(body.videoTitle) : '',
