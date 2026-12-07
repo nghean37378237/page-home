@@ -38,7 +38,15 @@ import {
   Tag,
   UserCheck,
   Wand2,
+  Youtube,
+  Play,
+  X,
 } from 'lucide-react';
+import {
+  parseShortVideoUrl,
+  isShortVideoUrl,
+  ShortVideoPlatform,
+} from '../utils/shortVideoUrl';
 
 interface MoviesWpCategoryItem {
   id: number;
@@ -330,7 +338,21 @@ export const MoviesHd4kStoryTab: React.FC<MoviesHd4kStoryTabProps> = ({
   const [storyImages, setStoryImages] = useState<StoryImageCandidate[]>([]);
 
   // AI Story Studio controls (Free Tier Gemini)
-  const [aiMode, setAiMode] = useState<'from_idea' | 'from_url' | 'rewrite_draft'>('from_idea');
+  const [aiMode, setAiMode] = useState<'from_youtube' | 'from_idea' | 'from_url' | 'rewrite_draft'>('from_youtube');
+  const [aiYoutubeUrl, setAiYoutubeUrl] = useState('');
+  const [youtubePreviewMeta, setYoutubePreviewMeta] = useState<{
+    platform: ShortVideoPlatform;
+    videoId: string;
+    title: string;
+    authorName: string;
+    authorHandle?: string;
+    durationSeconds?: number;
+    description: string;
+    thumbnailUrl: string;
+    isShorts: boolean;
+  } | null>(null);
+  const [loadingYoutubeMeta, setLoadingYoutubeMeta] = useState(false);
+  const [youtubePlotSummary, setYoutubePlotSummary] = useState('');
   const [aiTopic, setAiTopic] = useState('');
   const [aiSourceUrl, setAiSourceUrl] = useState('');
   const [aiKeyword, setAiKeyword] = useState('');
@@ -341,6 +363,63 @@ export const MoviesHd4kStoryTab: React.FC<MoviesHd4kStoryTabProps> = ({
   const [aiLoading, setAiLoading] = useState(false);
   const [extractingSource, setExtractingSource] = useState(false);
   const [searchingImages, setSearchingImages] = useState(false);
+
+  const parsedShortVideo = useMemo(() => parseShortVideoUrl(aiYoutubeUrl), [aiYoutubeUrl]);
+
+  useEffect(() => {
+    if (!parsedShortVideo) {
+      setYoutubePreviewMeta(null);
+      setLoadingYoutubeMeta(false);
+      return;
+    }
+
+    const controller = new AbortController();
+    const timer = setTimeout(async () => {
+      setLoadingYoutubeMeta(true);
+      try {
+        const res = await fetch('/api/movieshd4k-publish', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            action: 'extract_short_video',
+            videoUrl: parsedShortVideo.canonicalUrl,
+          }),
+          signal: controller.signal,
+        });
+        const data = await parseJsonSafe(res);
+        if (!controller.signal.aborted && res.ok && data?.ok && data.video) {
+          setYoutubePreviewMeta({
+            platform: (data.video.platform || parsedShortVideo.platform) as ShortVideoPlatform,
+            videoId: String(data.video.videoId || parsedShortVideo.videoId),
+            title: String(data.video.title || ''),
+            authorName: String(data.video.authorName || ''),
+            authorHandle: data.video.authorHandle ? String(data.video.authorHandle) : undefined,
+            durationSeconds:
+              typeof data.video.durationSeconds === 'number' ? data.video.durationSeconds : undefined,
+            description: String(data.video.description || ''),
+            thumbnailUrl: String(
+              data.video.bestThumbnailUrl ||
+                data.video.thumbnailUrl ||
+                (parsedShortVideo.platform === 'youtube' ? parsedShortVideo.thumbnailUrl : '')
+            ),
+            isShorts:
+              parsedShortVideo.platform === 'tiktok' ? true : Boolean(parsedShortVideo.isShorts),
+          });
+        }
+      } catch {
+        // Ignore abort / preview metadata errors; instant preview still displays
+      } finally {
+        if (!controller.signal.aborted) {
+          setLoadingYoutubeMeta(false);
+        }
+      }
+    }, 280);
+
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [parsedShortVideo]);
 
   // Multi-chapter state (Chapter 1 = Main Story, Chapters 2..N = Linked Chapters, ~500 words each)
   const [storyChapters, setStoryChapters] = useState<StoryChapterItem[]>([]);
@@ -902,6 +981,35 @@ export const MoviesHd4kStoryTab: React.FC<MoviesHd4kStoryTabProps> = ({
   };
 
   const handleGenerateStoryWithAi = async () => {
+    const activeShortVideoRaw =
+      aiMode === 'from_youtube'
+        ? aiYoutubeUrl.trim()
+        : aiMode === 'from_url' && isShortVideoUrl(aiSourceUrl)
+        ? aiSourceUrl.trim()
+        : '';
+    const parsedActiveVideo = activeShortVideoRaw ? parseShortVideoUrl(activeShortVideoRaw) : null;
+    const isUsingShortVideo = aiMode === 'from_youtube' || Boolean(parsedActiveVideo);
+    const activePlatformLabel =
+      parsedActiveVideo?.platform === 'tiktok' ? 'TikTok' : 'YouTube Shorts';
+
+    if (aiMode === 'from_youtube') {
+      if (!aiYoutubeUrl.trim()) {
+        setNotice({
+          type: 'error',
+          message:
+            'Vui lòng dán 1 link video YouTube Shorts hoặc TikTok (ví dụ: youtube.com/shorts/... hoặc tiktok.com/@.../video/...).',
+        });
+        return;
+      }
+      if (!parsedActiveVideo) {
+        setNotice({
+          type: 'error',
+          message:
+            'Link video không hợp lệ. Vui lòng dán link YouTube Shorts (youtube.com/shorts/..., youtu.be/...) hoặc TikTok (tiktok.com/@.../video/..., vm.tiktok.com/...).',
+        });
+        return;
+      }
+    }
     if (aiMode === 'from_url' && !aiSourceUrl.trim() && !aiTopic.trim()) {
       setNotice({ type: 'error', message: 'Vui lòng dán Link bài viết/phim hoặc nhập cốt truyện.' });
       return;
@@ -921,6 +1029,9 @@ export const MoviesHd4kStoryTab: React.FC<MoviesHd4kStoryTabProps> = ({
     setAiLoading(true);
     setNotice(null);
     setPublishProgress(null);
+    if (isUsingShortVideo) {
+      setYoutubePlotSummary('');
+    }
 
     try {
       const catNames = categories
@@ -928,10 +1039,12 @@ export const MoviesHd4kStoryTab: React.FC<MoviesHd4kStoryTabProps> = ({
         .map((c) => c.name)
         .join(', ');
 
-      let lockedTitle = title.trim() || '';
-      let lockedSlug = slug.trim() || '';
-      let lockedCoverUrl = featuredImageUrl || '';
-      let lockedImages: StoryImageCandidate[] = [...storyImages];
+      // For a fresh Short Video generation, let the video's own title, slug, and thumbnail take precedence
+      let lockedTitle = isUsingShortVideo ? '' : title.trim() || '';
+      let lockedSlug = isUsingShortVideo ? '' : slug.trim() || '';
+      let lockedCoverUrl = isUsingShortVideo && !featuredImageBase64 ? '' : featuredImageUrl || '';
+      let lockedImages: StoryImageCandidate[] = isUsingShortVideo ? [] : [...storyImages];
+      let lockedVideoPlotSummary = '';
       let lastModel = 'gemini-4-hydrogen';
       const batchWarnings: string[] = [];
       const accumulatedChapters: StoryChapterItem[] = [];
@@ -939,7 +1052,11 @@ export const MoviesHd4kStoryTab: React.FC<MoviesHd4kStoryTabProps> = ({
       for (let batchStart = 1; batchStart <= totalTargetChapters; batchStart += BATCH_SIZE) {
         const batchEnd = Math.min(totalTargetChapters, batchStart + BATCH_SIZE - 1);
         setPublishProgress(
-          totalTargetChapters > 5
+          isUsingShortVideo && batchStart === 1
+            ? totalTargetChapters > 5
+              ? `AI đang xem video ${activePlatformLabel} & sáng tác Chương ${batchStart}–${batchEnd} / ${totalTargetChapters}...`
+              : `AI đang xem video ${activePlatformLabel} & sáng tác trọn bộ ${totalTargetChapters} chương (~500 từ/chương)...`
+            : totalTargetChapters > 5
             ? `Đang sáng tác Chương ${batchStart}–${batchEnd} / ${totalTargetChapters} (~500 từ/chương)...`
             : `Đang sáng tác trọn bộ ${totalTargetChapters} chương (~500 từ/chương)...`
         );
@@ -961,9 +1078,12 @@ export const MoviesHd4kStoryTab: React.FC<MoviesHd4kStoryTabProps> = ({
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             action: 'ai_story',
-            mode: aiMode,
+            mode: isUsingShortVideo ? 'from_short_video' : aiMode,
             topic: aiTopic,
             sourceUrl: aiMode === 'from_url' ? aiSourceUrl.trim() : undefined,
+            videoUrl: isUsingShortVideo ? activeShortVideoRaw : undefined,
+            youtubeUrl: isUsingShortVideo ? activeShortVideoRaw : undefined,
+            videoPlotSummary: lockedVideoPlotSummary || undefined,
             storyStyle,
             storyPov,
             chapterCount: totalTargetChapters,
@@ -990,6 +1110,27 @@ export const MoviesHd4kStoryTab: React.FC<MoviesHd4kStoryTabProps> = ({
         if (data.warning) batchWarnings.push(String(data.warning));
 
         if (batchStart === 1) {
+          if (data.videoPlotSummary) {
+            lockedVideoPlotSummary = String(data.videoPlotSummary).trim();
+            setYoutubePlotSummary(lockedVideoPlotSummary);
+          }
+          const returnedMeta = data.shortVideoMeta || data.youtubeMeta;
+          if (returnedMeta && returnedMeta.videoId) {
+            setYoutubePreviewMeta((prev) => ({
+              platform: (returnedMeta.platform || parsedActiveVideo?.platform || prev?.platform || 'youtube') as ShortVideoPlatform,
+              videoId: String(returnedMeta.videoId),
+              title: String(returnedMeta.title || prev?.title || ''),
+              authorName: String(returnedMeta.authorName || prev?.authorName || ''),
+              authorHandle: returnedMeta.authorHandle || prev?.authorHandle,
+              durationSeconds:
+                typeof returnedMeta.durationSeconds === 'number'
+                  ? returnedMeta.durationSeconds
+                  : prev?.durationSeconds,
+              description: prev?.description || '',
+              thumbnailUrl: String(returnedMeta.thumbnailUrl || prev?.thumbnailUrl || ''),
+              isShorts: Boolean(returnedMeta.isShorts ?? true),
+            }));
+          }
           if (data.title) {
             lockedTitle = String(data.title);
             setTitle(lockedTitle);
@@ -1050,6 +1191,8 @@ export const MoviesHd4kStoryTab: React.FC<MoviesHd4kStoryTabProps> = ({
         message:
           batchWarnings.length > 0
             ? batchWarnings[0]
+            : isUsingShortVideo
+            ? `Đã xem nội dung video ${activePlatformLabel} & sáng tác xong ${accumulatedChapters.length || totalTargetChapters} chương liên kết (~500 từ/chương · tự lấy ảnh bìa từ video) bằng Gemini (${lastModel}).`
             : `Đã sáng tác xong ${accumulatedChapters.length || totalTargetChapters} chương liên kết (mỗi chương ~500 từ · Chương 1 là Nội dung chính · dùng chung 1 ảnh đại diện) bằng Gemini Free Tier (${lastModel}).`,
       });
     } catch (err: any) {
@@ -1898,28 +2041,241 @@ export const MoviesHd4kStoryTab: React.FC<MoviesHd4kStoryTabProps> = ({
                 <div className="flex flex-wrap items-center gap-1">
                   {(
                     [
-                      { id: 'from_idea', label: 'Từ Ý Tưởng / Cốt Truyện' },
-                      { id: 'from_url', label: 'Từ Link Bài / Phim' },
-                      { id: 'rewrite_draft', label: 'Chuyển Bản Nháp Thành Truyện' },
+                      { id: 'from_youtube', label: 'Từ YouTube / TikTok', isShortVideo: true },
+                      { id: 'from_idea', label: 'Từ Ý Tưởng / Cốt Truyện', isShortVideo: false },
+                      { id: 'from_url', label: 'Từ Link Bài / Phim', isShortVideo: false },
+                      { id: 'rewrite_draft', label: 'Chuyển Bản Nháp Thành Truyện', isShortVideo: false },
                     ] as const
                   ).map((m) => (
                     <button
                       key={m.id}
                       type="button"
                       onClick={() => setAiMode(m.id)}
-                      className={`px-2.5 py-1 rounded-md text-xs font-semibold whitespace-nowrap cursor-pointer transition-colors ${
+                      className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-semibold whitespace-nowrap cursor-pointer transition-colors ${
                         aiMode === m.id
-                          ? 'bg-indigo-600 text-white'
+                          ? m.isShortVideo
+                            ? 'bg-rose-600 text-white shadow-xs'
+                            : 'bg-indigo-600 text-white'
+                          : m.isShortVideo
+                          ? 'bg-rose-50 text-rose-700 border border-rose-200 hover:bg-rose-100'
                           : 'bg-white text-slate-700 border border-slate-200 hover:bg-slate-50'
                       }`}
                     >
-                      {m.label}
+                      {m.isShortVideo && <Youtube className="w-3.5 h-3.5" />}
+                      <span>{m.label}</span>
                     </button>
                   ))}
                 </div>
               </div>
 
               <div className="p-4 space-y-3">
+                {aiMode === 'from_youtube' && (
+                  <div className="space-y-2.5">
+                    <div>
+                      <label
+                        htmlFor="yt-shorts-url-input"
+                        className="flex flex-wrap items-center justify-between gap-2 text-xs font-bold text-slate-800 mb-1.5"
+                      >
+                        <span className="inline-flex items-center gap-1.5">
+                          <Youtube className="w-4 h-4 text-rose-600" />
+                          <span>Dán 1 link YouTube Shorts hoặc TikTok — AI tự xem video &amp; viết truyện luôn</span>
+                        </span>
+                        <span className="text-[11px] font-medium text-slate-500">
+                          Hỗ trợ youtube.com/shorts/..., tiktok.com/@.../video/..., vm.tiktok.com/...
+                        </span>
+                      </label>
+                      <div className="flex flex-col sm:flex-row gap-2">
+                        <div className="relative flex-1">
+                          <Play className="w-4 h-4 text-rose-500 absolute left-3 top-1/2 -translate-y-1/2" />
+                          <input
+                            id="yt-shorts-url-input"
+                            type="url"
+                            value={aiYoutubeUrl}
+                            onChange={(e) => setAiYoutubeUrl(e.target.value)}
+                            placeholder="https://www.youtube.com/shorts/... hoặc https://www.tiktok.com/@.../video/..."
+                            className="w-full pl-9 pr-8 py-2.5 text-xs font-medium rounded-lg border border-rose-300 bg-rose-50/30 focus:bg-white focus:outline-hidden focus:ring-2 focus:ring-rose-500"
+                          />
+                          {aiYoutubeUrl && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setAiYoutubeUrl('');
+                                setYoutubePreviewMeta(null);
+                                setYoutubePlotSummary('');
+                              }}
+                              aria-label="Xóa link video"
+                              className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 cursor-pointer"
+                            >
+                              <X className="w-4 h-4" />
+                            </button>
+                          )}
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => void handleGenerateStoryWithAi()}
+                          disabled={aiLoading}
+                          className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-lg bg-rose-600 hover:bg-rose-700 disabled:opacity-60 text-white text-xs font-bold whitespace-nowrap cursor-pointer shadow-xs"
+                        >
+                          <Sparkles className={`w-3.5 h-3.5 ${aiLoading ? 'animate-spin' : ''}`} />
+                          <span>{aiLoading ? 'Đang xem video & viết truyện...' : 'Viết Truyện Từ Video Này'}</span>
+                        </button>
+                      </div>
+                      {aiYoutubeUrl.trim() && !parsedShortVideo && (
+                        <p className="mt-1.5 text-[11px] font-medium text-rose-600 flex items-center gap-1">
+                          <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                          <span>
+                            Link chưa đúng định dạng YouTube Shorts hoặc TikTok. Hãy dán link dạng youtube.com/shorts/..., youtu.be/... hoặc tiktok.com/@.../video/...
+                          </span>
+                        </p>
+                      )}
+                    </div>
+
+                    {parsedShortVideo && (
+                      <div className="flex flex-col sm:flex-row items-start sm:items-center gap-3 p-3 rounded-lg bg-slate-50 border border-slate-200">
+                        <div className="relative w-28 h-20 rounded-md overflow-hidden bg-slate-900 shrink-0 border border-slate-300 flex items-center justify-center">
+                          {(youtubePreviewMeta?.thumbnailUrl ||
+                            (parsedShortVideo.platform === 'youtube' ? parsedShortVideo.thumbnailUrl : '')) ? (
+                            <img
+                              src={
+                                youtubePreviewMeta?.thumbnailUrl ||
+                                (parsedShortVideo.platform === 'youtube' ? parsedShortVideo.thumbnailUrl : '')
+                              }
+                              alt={youtubePreviewMeta?.title || 'Short video thumbnail'}
+                              referrerPolicy="no-referrer"
+                              className="w-full h-full object-cover"
+                              onError={(e) => {
+                                const img = e.currentTarget;
+                                if (
+                                  parsedShortVideo.platform === 'youtube' &&
+                                  img.src !== parsedShortVideo.thumbnailUrl
+                                ) {
+                                  img.src = parsedShortVideo.thumbnailUrl;
+                                }
+                              }}
+                            />
+                          ) : (
+                            <Play className="w-6 h-6 text-slate-400" />
+                          )}
+                          <span
+                            className={`absolute bottom-1 left-1 px-1.5 py-0.5 rounded text-white text-[10px] font-bold tracking-wide ${
+                              parsedShortVideo.platform === 'tiktok'
+                                ? 'bg-slate-950/90 border border-cyan-400/70'
+                                : 'bg-rose-600/95'
+                            }`}
+                          >
+                            {parsedShortVideo.platform === 'tiktok'
+                              ? 'TIKTOK'
+                              : parsedShortVideo.isShorts
+                              ? 'SHORTS'
+                              : 'YOUTUBE'}
+                          </span>
+                          {youtubePreviewMeta?.durationSeconds ? (
+                            <span className="absolute bottom-1 right-1 px-1 py-0.5 rounded bg-black/75 text-white text-[9px] font-mono tabular-nums">
+                              {youtubePreviewMeta.durationSeconds}s
+                            </span>
+                          ) : null}
+                        </div>
+                        <div className="flex-1 min-w-0 space-y-1">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span className="text-xs font-bold text-slate-900 line-clamp-1">
+                              {youtubePreviewMeta?.title ||
+                                (loadingYoutubeMeta
+                                  ? parsedShortVideo.platform === 'tiktok'
+                                    ? 'Đang lấy thông tin video từ TikTok...'
+                                    : 'Đang lấy tiêu đề video từ YouTube...'
+                                  : parsedShortVideo.platform === 'tiktok'
+                                  ? `Video TikTok (${parsedShortVideo.videoId})`
+                                  : `Video YouTube (${parsedShortVideo.videoId})`)}
+                            </span>
+                            {loadingYoutubeMeta && (
+                              <RefreshCw className="w-3 h-3 text-slate-400 animate-spin shrink-0" />
+                            )}
+                          </div>
+                          <div className="text-[11px] text-slate-600 flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                            {youtubePreviewMeta?.authorName && (
+                              <span className="font-semibold text-slate-700">
+                                Kênh: {youtubePreviewMeta.authorName}
+                                {youtubePreviewMeta.authorHandle ? ` (@${youtubePreviewMeta.authorHandle})` : ''}
+                              </span>
+                            )}
+                            <span className="font-mono text-[10px] text-slate-500">
+                              ID: {youtubePreviewMeta?.videoId || parsedShortVideo.videoId}
+                            </span>
+                          </div>
+                          <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                            {(youtubePreviewMeta?.thumbnailUrl ||
+                              (parsedShortVideo.platform === 'youtube' ? parsedShortVideo.thumbnailUrl : '')) && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const thumb =
+                                    youtubePreviewMeta?.thumbnailUrl ||
+                                    (parsedShortVideo.platform === 'youtube'
+                                      ? parsedShortVideo.thumbnailUrl
+                                      : '');
+                                  if (!thumb) return;
+                                  setFeaturedImageUrl(thumb);
+                                  setFeaturedImageBase64('');
+                                  setFeaturedMediaId(0);
+                                  setFeaturedImageAlt(
+                                    youtubePreviewMeta?.title ||
+                                      title ||
+                                      (parsedShortVideo.platform === 'tiktok'
+                                        ? 'TikTok Story Cover'
+                                        : 'YouTube Shorts Cover')
+                                  );
+                                  setNotice({
+                                    type: 'success',
+                                    message: `Đã chọn ảnh thumbnail ${
+                                      parsedShortVideo.platform === 'tiktok' ? 'TikTok' : 'YouTube Shorts'
+                                    } làm ảnh đại diện cho truyện.`,
+                                  });
+                                }}
+                                className="inline-flex items-center gap-1 px-2 py-1 rounded bg-white hover:bg-indigo-50 text-indigo-700 border border-indigo-200 text-[11px] font-semibold cursor-pointer"
+                              >
+                                <ImageIcon className="w-3 h-3" />
+                                <span>Dùng làm ảnh bìa</span>
+                              </button>
+                            )}
+                            <a
+                              href={parsedShortVideo.canonicalUrl}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 text-[11px] font-semibold"
+                            >
+                              <ExternalLink className="w-3 h-3" />
+                              <span>Mở video gốc</span>
+                            </a>
+                          </div>
+                        </div>
+                      </div>
+                    )}
+
+                    {youtubePlotSummary && (
+                      <div className="p-3 rounded-lg bg-indigo-50/80 border border-indigo-200 text-xs text-indigo-950 space-y-1">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-bold inline-flex items-center gap-1.5 text-indigo-900">
+                            <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
+                            <span>
+                              Tóm tắt nội dung AI đã xem từ video{' '}
+                              {youtubePreviewMeta?.platform === 'tiktok' ? 'TikTok' : 'YouTube Shorts'}:
+                            </span>
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => setYoutubePlotSummary('')}
+                            aria-label="Ẩn tóm tắt video"
+                            className="text-indigo-400 hover:text-indigo-700 cursor-pointer"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                        <p className="text-[11px] leading-relaxed text-slate-700">{youtubePlotSummary}</p>
+                      </div>
+                    )}
+                  </div>
+                )}
+
                 {aiMode === 'from_url' && (
                   <div className="flex flex-col sm:flex-row gap-2">
                     <div className="relative flex-1">
@@ -1928,7 +2284,7 @@ export const MoviesHd4kStoryTab: React.FC<MoviesHd4kStoryTabProps> = ({
                         type="url"
                         value={aiSourceUrl}
                         onChange={(e) => setAiSourceUrl(e.target.value)}
-                        placeholder="Dán link bài viết, tóm tắt phim hoặc câu chuyện nguồn (https://...)"
+                        placeholder="Dán link bài viết, tóm tắt phim, YouTube Shorts hoặc TikTok (https://...)"
                         className="w-full pl-9 pr-3 py-2 text-xs rounded-lg border border-slate-300 focus:outline-hidden focus:ring-2 focus:ring-indigo-500"
                       />
                     </div>
@@ -1946,15 +2302,21 @@ export const MoviesHd4kStoryTab: React.FC<MoviesHd4kStoryTabProps> = ({
 
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    {aiMode === 'rewrite_draft'
+                    {aiMode === 'from_youtube'
+                      ? 'Ghi chú thêm cho AI (không bắt buộc — có thể bỏ trống, AI sẽ tự xem video và viết truyện):'
+                      : aiMode === 'rewrite_draft'
                       ? 'Ghi chú định hướng viết lại câu chuyện (tuỳ chọn):'
                       : 'Nhập tên phim, cốt truyện, nhân vật hoặc nội dung nguồn:'}
                   </label>
                   <textarea
-                    rows={3}
+                    rows={aiMode === 'from_youtube' ? 2 : 3}
                     value={aiTopic}
                     onChange={(e) => setAiTopic(e.target.value)}
-                    placeholder="Ví dụ: Một người cha câm lặng làm bảo vệ suốt 20 năm để nuôi con gái thành bác sĩ, ngày tốt nghiệp cô phát hiện sự thật về chiếc áo bảo vệ..."
+                    placeholder={
+                      aiMode === 'from_youtube'
+                        ? 'Để trống nếu muốn AI tự xem video và viết truyện 100% theo diễn biến trong Short. Hoặc ghi thêm: đổi tên nhân vật, nhấn mạnh đoạn kết...'
+                        : 'Ví dụ: Một người cha câm lặng làm bảo vệ suốt 20 năm để nuôi con gái thành bác sĩ, ngày tốt nghiệp cô phát hiện sự thật về chiếc áo bảo vệ...'
+                    }
                     className="w-full px-3 py-2 text-xs rounded-lg border border-slate-300 focus:outline-hidden focus:ring-2 focus:ring-indigo-500"
                   />
                 </div>
@@ -2073,10 +2435,22 @@ export const MoviesHd4kStoryTab: React.FC<MoviesHd4kStoryTabProps> = ({
                       type="button"
                       onClick={() => void handleGenerateStoryWithAi()}
                       disabled={aiLoading}
-                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white text-xs font-bold whitespace-nowrap cursor-pointer shadow-xs"
+                      className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-lg disabled:opacity-60 text-white text-xs font-bold whitespace-nowrap cursor-pointer shadow-xs ${
+                        aiMode === 'from_youtube'
+                          ? 'bg-rose-600 hover:bg-rose-700'
+                          : 'bg-indigo-600 hover:bg-indigo-700'
+                      }`}
                     >
                       <Sparkles className={`w-3.5 h-3.5 ${aiLoading ? 'animate-spin' : ''}`} />
-                      <span>{aiLoading ? 'Đang sáng tác truyện...' : 'Viết Dạng Truyện (AI)'}</span>
+                      <span>
+                        {aiLoading
+                          ? aiMode === 'from_youtube'
+                            ? 'Đang xem video & viết truyện...'
+                            : 'Đang sáng tác truyện...'
+                          : aiMode === 'from_youtube'
+                          ? 'Viết Truyện Từ YouTube / TikTok'
+                          : 'Viết Dạng Truyện (AI)'}
+                      </span>
                     </button>
                   </div>
                 </div>

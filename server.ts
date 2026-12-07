@@ -24,10 +24,12 @@ import {
   publishStoryToMoviesHd4k,
   uploadMediaToMoviesHd4k,
   generateStoryArticleWithAi,
+  fetchShortVideoContext,
   publishLinkedNpChapterOnMoviesHd4k,
   linkChaptersContentOnMoviesHd4k,
   fetchLinkedChaptersForStory,
 } from './src/server/moviesHd4kService';
+import { isShortVideoUrl } from './src/utils/shortVideoUrl';
 import {
   restorePhotoWithGemini,
   formatGeminiRestoreError,
@@ -619,10 +621,60 @@ async function startServer() {
         return;
       }
 
+      if (action === 'extract_short_video' || action === 'extract_youtube') {
+        const url = String(body.videoUrl || body.youtubeUrl || body.sourceUrl || body.url || '').trim();
+        if (!url) {
+          res.status(400).json({ ok: false, error: 'Vui lòng dán đường dẫn video YouTube Shorts hoặc TikTok.' });
+          return;
+        }
+        const vid = await fetchShortVideoContext(url);
+        const images = Array.from(new Set([vid.bestThumbnailUrl, vid.thumbnailUrl].filter(Boolean))).map(
+          (thumbUrl, idx) => ({
+            url: thumbUrl,
+            alt: vid.title || (vid.platform === 'tiktok' ? 'TikTok Cover' : 'YouTube Shorts Cover'),
+            isFeatured: idx === 0,
+            isExternal: true,
+          })
+        );
+        // Strip internal raw download URL from client preview payload
+        const { videoDownloadUrl: _omitDl, ...safeVideoPreview } = vid;
+        res.json({
+          ok: true,
+          video: safeVideoPreview,
+          title: vid.title,
+          authorName: vid.authorName,
+          description: vid.description,
+          images,
+        });
+        return;
+      }
+
       if (action === 'extract_source') {
         const url = String(body.sourceUrl || body.url || '').trim();
         if (!url) {
           res.status(400).json({ ok: false, error: 'Thiếu đường dẫn bài viết nguồn' });
+          return;
+        }
+        if (isShortVideoUrl(url)) {
+          const vid = await fetchShortVideoContext(url);
+          const images = Array.from(new Set([vid.bestThumbnailUrl, vid.thumbnailUrl].filter(Boolean))).map(
+            (thumbUrl, idx) => ({
+              url: thumbUrl,
+              alt: vid.title || 'Short Video Cover',
+              isFeatured: idx === 0,
+              isExternal: true,
+            })
+          );
+          const { videoDownloadUrl: _omitDl, ...safeVideoPreview } = vid;
+          res.json({
+            ok: true,
+            isShortVideo: true,
+            isYouTube: vid.platform === 'youtube',
+            video: safeVideoPreview,
+            title: vid.title,
+            articleText: vid.description || vid.title,
+            images,
+          });
           return;
         }
         const scraped = await scrapeWebArticleForSeoRewrite(url);
@@ -677,6 +729,9 @@ async function startServer() {
         const result = await generateStoryArticleWithAi({
           topic: String(body.topic || ''),
           sourceUrl: body.sourceUrl ? String(body.sourceUrl) : undefined,
+          videoUrl: body.videoUrl ? String(body.videoUrl) : undefined,
+          youtubeUrl: body.youtubeUrl ? String(body.youtubeUrl) : undefined,
+          videoPlotSummary: body.videoPlotSummary ? String(body.videoPlotSummary) : undefined,
           mode: body.mode || 'from_idea',
           storyStyle: body.storyStyle || 'emotional_drama',
           storyPov: body.storyPov || 'third_person',
@@ -793,8 +848,14 @@ async function startServer() {
       });
       res.json(published);
     } catch (error: any) {
-      console.error('[/api/movieshd4k-publish POST] Error:', error);
-      res.status(500).json({
+      const statusCode =
+        typeof error?.statusCode === 'number' && error.statusCode >= 400 && error.statusCode < 600
+          ? error.statusCode
+          : 500;
+      if (statusCode >= 500) {
+        console.error('[/api/movieshd4k-publish POST] Error:', error);
+      }
+      res.status(statusCode).json({
         ok: false,
         error: error?.message || 'Lỗi khi xử lý truyện trên movieshd4k.com',
       });

@@ -8,6 +8,19 @@ import {
   WpRemotePostItem,
   WP_EMPLOYEE_AUTHOR_MAP,
 } from './wpPublishService';
+import {
+  parseYouTubeVideoUrl,
+  extractYouTubeWatchMetadataFromHtml,
+  ParsedYouTubeVideo,
+} from '../utils/youtubeShorts';
+import {
+  parseShortVideoUrl,
+  parseTikTokVideoUrl,
+  isShortVideoUrl,
+  isAllowedTikTokMediaUrl,
+  ParsedShortVideoUrl,
+  ShortVideoPlatform,
+} from '../utils/shortVideoUrl';
 
 const DEFAULT_MOVIES_SITE = (process.env.MOVIESHD4K_SITE_URL || 'https://movieshd4k.com').replace(/\/+$/, '');
 const DEFAULT_MOVIES_LOGIN_URL =
@@ -660,10 +673,387 @@ export interface StoryChapterPayload {
   isMainContent: boolean;
 }
 
+export interface YouTubeVideoContext extends ParsedYouTubeVideo {
+  title: string;
+  authorName: string;
+  description: string;
+  bestThumbnailUrl: string;
+  oEmbedAvailable: boolean;
+}
+
+async function fetchWithTimeout(url: string, init: RequestInit, timeoutMs: number): Promise<Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...init, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function createHttpError(message: string, statusCode: number): Error {
+  const err = new Error(message) as Error & { statusCode?: number };
+  err.statusCode = statusCode;
+  return err;
+}
+
+/**
+ * Safely fetches public YouTube Shorts/Video metadata & best cover thumbnail
+ * using strictly canonicalized URLs constructed solely from the validated 11-char video ID.
+ */
+export async function fetchYouTubeVideoContext(rawUrl: string): Promise<YouTubeVideoContext> {
+  const parsed = parseYouTubeVideoUrl(rawUrl);
+  if (!parsed) {
+    throw createHttpError(
+      'Link YouTube Shorts không hợp lệ. Vui lòng dán link dạng https://www.youtube.com/shorts/... hoặc https://youtu.be/...',
+      400
+    );
+  }
+
+  let title = '';
+  let authorName = '';
+  let description = '';
+  let oEmbedThumb = '';
+  let oEmbedAvailable = false;
+
+  const ua = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36';
+
+  const [oEmbedRes, watchRes, maxResThumbOk, sdThumbOk] = await Promise.all([
+    fetchWithTimeout(
+      parsed.oEmbedUrl,
+      { headers: { 'User-Agent': ua, Accept: 'application/json' } },
+      7000
+    ).catch(() => null),
+    fetchWithTimeout(
+      parsed.canonicalWatchUrl,
+      {
+        headers: {
+          'User-Agent': ua,
+          'Accept-Language': 'en-US,en;q=0.9,vi;q=0.8',
+        },
+      },
+      8000
+    ).catch(() => null),
+    fetchWithTimeout(parsed.maxResThumbnailUrl, { method: 'HEAD' }, 3500)
+      .then((r) => r.ok)
+      .catch(() => false),
+    fetchWithTimeout(parsed.sdThumbnailUrl, { method: 'HEAD' }, 3500)
+      .then((r) => r.ok)
+      .catch(() => false),
+  ]);
+
+  if (oEmbedRes && oEmbedRes.ok) {
+    try {
+      const json: any = await oEmbedRes.json();
+      if (json && typeof json === 'object') {
+        oEmbedAvailable = true;
+        if (typeof json.title === 'string') title = json.title.trim();
+        if (typeof json.author_name === 'string') authorName = json.author_name.trim();
+        if (typeof json.thumbnail_url === 'string' && json.thumbnail_url.startsWith('https://i.ytimg.com/')) {
+          oEmbedThumb = json.thumbnail_url.trim();
+        }
+      }
+    } catch {}
+  }
+
+  if (watchRes && watchRes.ok) {
+    try {
+      const html = await watchRes.text();
+      const extracted = extractYouTubeWatchMetadataFromHtml(html);
+      if (!title && extracted.title) title = extracted.title;
+      if (!authorName && extracted.authorName) authorName = extracted.authorName;
+      if (extracted.description) description = extracted.description;
+    } catch {}
+  }
+
+  const bestThumbnailUrl = maxResThumbOk
+    ? parsed.maxResThumbnailUrl
+    : sdThumbOk
+    ? parsed.sdThumbnailUrl
+    : oEmbedThumb || parsed.thumbnailUrl;
+
+  return {
+    ...parsed,
+    title,
+    authorName,
+    description,
+    bestThumbnailUrl,
+    oEmbedAvailable,
+  };
+}
+
+export interface ShortVideoContext {
+  platform: ShortVideoPlatform;
+  videoId: string;
+  isShorts: boolean;
+  canonicalUrl: string;
+  canonicalWatchUrl?: string;
+  canonicalShortsUrl?: string;
+  title: string;
+  authorName: string;
+  authorHandle: string;
+  description: string;
+  durationSeconds?: number;
+  thumbnailUrl: string;
+  bestThumbnailUrl: string;
+  videoDownloadUrl?: string;
+  oEmbedAvailable: boolean;
+}
+
+const MAX_TIKTOK_VIDEO_BYTES = 18 * 1024 * 1024; // 18 MB ceiling for safe inline multimodal transfer
+
+/**
+ * Safely fetches public TikTok video metadata, cover thumbnail, and direct MP4 play URL
+ * using strictly allowlisted TikTok/TikWM endpoints and media host validation.
+ */
+export async function fetchTikTokVideoContext(rawUrl: string): Promise<ShortVideoContext> {
+  const parsed = parseTikTokVideoUrl(rawUrl);
+  if (!parsed) {
+    throw createHttpError(
+      'Link TikTok không hợp lệ. Vui lòng dán link dạng https://www.tiktok.com/@tenkenh/video/... hoặc https://vm.tiktok.com/...',
+      400
+    );
+  }
+
+  let videoId = parsed.videoId;
+  let title = '';
+  let authorName = '';
+  let authorHandle = parsed.authorHandle;
+  let description = '';
+  let durationSeconds: number | undefined;
+  let oEmbedThumb = '';
+  let coverThumb = '';
+  let originCoverThumb = '';
+  let videoDownloadUrl = '';
+  let oEmbedAvailable = false;
+
+  const ua = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36';
+  const tikwmUrl = `https://www.tikwm.com/api/?url=${encodeURIComponent(parsed.canonicalUrl)}`;
+
+  const [oEmbedRes, tikwmRes] = await Promise.all([
+    fetchWithTimeout(
+      parsed.oEmbedUrl,
+      { headers: { 'User-Agent': ua, Accept: 'application/json' } },
+      7000
+    ).catch(() => null),
+    fetchWithTimeout(
+      tikwmUrl,
+      { headers: { 'User-Agent': ua, Accept: 'application/json' } },
+      10000
+    ).catch(() => null),
+  ]);
+
+  if (oEmbedRes && oEmbedRes.ok) {
+    try {
+      const json: any = await oEmbedRes.json();
+      if (json && typeof json === 'object') {
+        oEmbedAvailable = true;
+        if (typeof json.title === 'string') title = json.title.trim();
+        if (typeof json.author_name === 'string') authorName = json.author_name.trim();
+        if (typeof json.author_unique_id === 'string' && !authorHandle) {
+          authorHandle = json.author_unique_id.trim();
+        }
+        if (typeof json.thumbnail_url === 'string' && isAllowedTikTokMediaUrl(json.thumbnail_url)) {
+          oEmbedThumb = json.thumbnail_url.trim();
+        }
+      }
+    } catch {}
+  }
+
+  if (tikwmRes && tikwmRes.ok) {
+    try {
+      const json: any = await tikwmRes.json();
+      const d = json?.code === 0 && json?.data && typeof json.data === 'object' ? json.data : null;
+      if (d) {
+        if (typeof d.id === 'string' && /^\d{15,22}$/.test(d.id)) {
+          videoId = d.id;
+        }
+        if (typeof d.title === 'string' && d.title.trim()) {
+          if (!title) title = d.title.trim();
+          description = d.title.trim();
+        }
+        if (d.author && typeof d.author === 'object') {
+          if (typeof d.author.nickname === 'string' && d.author.nickname.trim()) {
+            authorName = d.author.nickname.trim();
+          }
+          if (typeof d.author.unique_id === 'string' && d.author.unique_id.trim()) {
+            authorHandle = d.author.unique_id.trim();
+          }
+        }
+        if (typeof d.duration === 'number' && Number.isFinite(d.duration) && d.duration > 0) {
+          durationSeconds = Math.round(d.duration);
+        }
+        if (typeof d.cover === 'string' && isAllowedTikTokMediaUrl(d.cover)) {
+          coverThumb = d.cover.trim();
+        }
+        if (typeof d.origin_cover === 'string' && isAllowedTikTokMediaUrl(d.origin_cover)) {
+          originCoverThumb = d.origin_cover.trim();
+        }
+        const rawPlay = typeof d.play === 'string' ? d.play.trim() : '';
+        const reportedSize = typeof d.size === 'number' ? d.size : 0;
+        if (
+          rawPlay &&
+          isAllowedTikTokMediaUrl(rawPlay) &&
+          (!reportedSize || reportedSize <= MAX_TIKTOK_VIDEO_BYTES)
+        ) {
+          videoDownloadUrl = rawPlay;
+        }
+      }
+    } catch {}
+  }
+
+  const bestThumbnailUrl = coverThumb || originCoverThumb || oEmbedThumb || '';
+  const fallbackThumb = originCoverThumb || oEmbedThumb || coverThumb || '';
+  const resolvedCanonical =
+    authorHandle && /^\d{15,22}$/.test(videoId)
+      ? `https://www.tiktok.com/@${authorHandle}/video/${videoId}`
+      : parsed.canonicalUrl;
+
+  return {
+    platform: 'tiktok',
+    videoId,
+    isShorts: true,
+    canonicalUrl: resolvedCanonical,
+    title: title || (authorHandle ? `TikTok @${authorHandle} (${videoId})` : `TikTok Video (${videoId})`),
+    authorName: authorName || (authorHandle ? `@${authorHandle}` : ''),
+    authorHandle,
+    description: description || title,
+    durationSeconds,
+    thumbnailUrl: fallbackThumb,
+    bestThumbnailUrl,
+    videoDownloadUrl: videoDownloadUrl || undefined,
+    oEmbedAvailable,
+  };
+}
+
+/**
+ * Unified fetcher for either a YouTube Shorts/Video URL or a TikTok Video URL.
+ */
+export async function fetchShortVideoContext(rawUrl: string): Promise<ShortVideoContext> {
+  const parsed = parseShortVideoUrl(rawUrl);
+  if (!parsed) {
+    throw createHttpError(
+      'Link video ngắn không hợp lệ. Vui lòng dán link YouTube Shorts (youtube.com/shorts/...) hoặc TikTok (tiktok.com/@.../video/..., vm.tiktok.com/...).',
+      400
+    );
+  }
+
+  if (parsed.platform === 'tiktok') {
+    return fetchTikTokVideoContext(rawUrl);
+  }
+
+  const yt = await fetchYouTubeVideoContext(rawUrl);
+  return {
+    platform: 'youtube',
+    videoId: yt.videoId,
+    isShorts: yt.isShorts,
+    canonicalUrl: yt.isShorts ? yt.canonicalShortsUrl : yt.canonicalWatchUrl,
+    canonicalWatchUrl: yt.canonicalWatchUrl,
+    canonicalShortsUrl: yt.canonicalShortsUrl,
+    title: yt.title,
+    authorName: yt.authorName,
+    authorHandle: '',
+    description: yt.description,
+    thumbnailUrl: yt.thumbnailUrl,
+    bestThumbnailUrl: yt.bestThumbnailUrl,
+    oEmbedAvailable: yt.oEmbedAvailable,
+  };
+}
+
+/**
+ * Downloads TikTok MP4 video bytes from an explicitly allowlisted TikTok CDN URL
+ * with strict redirect host validation, timeout, and hard byte ceiling.
+ */
+async function downloadTikTokVideoBytesForGemini(
+  mediaUrl: string
+): Promise<{ base64: string; mimeType: string; byteLength: number } | null> {
+  if (!isAllowedTikTokMediaUrl(mediaUrl)) {
+    return null;
+  }
+
+  const ua = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36';
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 16000);
+
+  try {
+    const res = await fetch(mediaUrl, {
+      headers: {
+        'User-Agent': ua,
+        Accept: 'video/mp4,video/*,*/*;q=0.8',
+      },
+      redirect: 'follow',
+      signal: controller.signal,
+    });
+
+    if (!res.ok) return null;
+    if (res.url && !isAllowedTikTokMediaUrl(res.url)) {
+      return null;
+    }
+
+    const contentType = (res.headers.get('content-type') || '').toLowerCase();
+    if (
+      contentType &&
+      !contentType.startsWith('video/') &&
+      !contentType.includes('octet-stream')
+    ) {
+      return null;
+    }
+
+    const contentLength = Number(res.headers.get('content-length') || 0);
+    if (contentLength > MAX_TIKTOK_VIDEO_BYTES) {
+      return null;
+    }
+
+    if (!res.body) {
+      const ab = await res.arrayBuffer();
+      if (ab.byteLength === 0 || ab.byteLength > MAX_TIKTOK_VIDEO_BYTES) return null;
+      return {
+        base64: Buffer.from(ab).toString('base64'),
+        mimeType: 'video/mp4',
+        byteLength: ab.byteLength,
+      };
+    }
+
+    const reader = res.body.getReader();
+    const chunks: Uint8Array[] = [];
+    let totalBytes = 0;
+
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value) continue;
+      totalBytes += value.byteLength;
+      if (totalBytes > MAX_TIKTOK_VIDEO_BYTES) {
+        try {
+          await reader.cancel();
+        } catch {}
+        return null;
+      }
+      chunks.push(value);
+    }
+
+    if (totalBytes < 1024) return null;
+
+    const merged = Buffer.concat(chunks.map((c) => Buffer.from(c)));
+    return {
+      base64: merged.toString('base64'),
+      mimeType: 'video/mp4',
+      byteLength: totalBytes,
+    };
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export interface StoryGenerateParams {
   topic: string;
   sourceUrl?: string;
-  mode?: 'from_idea' | 'from_url' | 'rewrite_draft';
+  videoUrl?: string;
+  youtubeUrl?: string;
+  videoPlotSummary?: string;
+  mode?: 'from_idea' | 'from_url' | 'from_youtube' | 'from_short_video' | 'rewrite_draft';
   storyStyle?: StoryStyleKey;
   storyPov?: StoryPovKey;
   chapterCount?: number;
@@ -985,6 +1375,27 @@ export async function generateStoryArticleWithAi(params: StoryGenerateParams): P
   featuredImageUrl: string;
   images: { url: string; alt: string; isFeatured?: boolean; isExternal?: boolean }[];
   sourceUrl?: string;
+  videoPlotSummary?: string;
+  shortVideoMeta?: {
+    platform: ShortVideoPlatform;
+    videoId: string;
+    isShorts: boolean;
+    title: string;
+    authorName: string;
+    authorHandle?: string;
+    durationSeconds?: number;
+    thumbnailUrl: string;
+    canonicalUrl: string;
+  };
+  youtubeMeta?: {
+    videoId: string;
+    isShorts: boolean;
+    title: string;
+    authorName: string;
+    thumbnailUrl: string;
+    canonicalWatchUrl: string;
+    canonicalShortsUrl: string;
+  };
 }> {
   const language: 'en' | 'vi' = params.language === 'vi' ? 'vi' : 'en';
   const storyStyle: StoryStyleKey = params.storyStyle || 'emotional_drama';
@@ -1008,7 +1419,51 @@ export async function generateStoryArticleWithAi(params: StoryGenerateParams): P
       : [];
 
   const cleanSourceUrl = (params.sourceUrl || '').trim();
-  if (!params.sharedCoverImageUrl) {
+  const rawShortVideoUrl =
+    (params.videoUrl || '').trim() ||
+    (params.youtubeUrl || '').trim() ||
+    (cleanSourceUrl && isShortVideoUrl(cleanSourceUrl) ? cleanSourceUrl : '');
+  const isShortVideoMode =
+    params.mode === 'from_youtube' ||
+    params.mode === 'from_short_video' ||
+    Boolean(rawShortVideoUrl);
+
+  let parsedShortVideo: ParsedShortVideoUrl | null = null;
+  let shortVideoContext: ShortVideoContext | null = null;
+
+  if (isShortVideoMode) {
+    parsedShortVideo = parseShortVideoUrl(rawShortVideoUrl);
+    if (!parsedShortVideo) {
+      throw createHttpError(
+        'Link video ngắn không hợp lệ. Vui lòng dán link YouTube Shorts (youtube.com/shorts/...) hoặc TikTok (tiktok.com/@.../video/..., vm.tiktok.com/...).',
+        400
+      );
+    }
+
+    if (!isContinuationBatch) {
+      shortVideoContext = await fetchShortVideoContext(parsedShortVideo.canonicalUrl);
+      if (shortVideoContext.title && !sourceTitle) {
+        sourceTitle = shortVideoContext.title;
+      }
+      if (shortVideoContext.description && !sourceText) {
+        sourceText = shortVideoContext.description;
+      }
+      if (!params.sharedCoverImageUrl && candidateImages.length === 0) {
+        const videoThumbUrls = Array.from(
+          new Set([shortVideoContext.bestThumbnailUrl, shortVideoContext.thumbnailUrl].filter(Boolean))
+        );
+        candidateImages = videoThumbUrls.map((thumbUrl, idx) => ({
+          url: thumbUrl,
+          alt:
+            shortVideoContext?.title ||
+            sourceTitle ||
+            (parsedShortVideo?.platform === 'tiktok' ? 'TikTok Story Cover' : 'YouTube Shorts Story Cover'),
+          isFeatured: idx === 0,
+          isExternal: true,
+        }));
+      }
+    }
+  } else if (!params.sharedCoverImageUrl) {
     if (!isContinuationBatch && cleanSourceUrl && cleanSourceUrl.startsWith('http')) {
       try {
         const scraped = await scrapeWebArticleForSeoRewrite(cleanSourceUrl);
@@ -1078,11 +1533,27 @@ export async function generateStoryArticleWithAi(params: StoryGenerateParams): P
     isFeatured: idx === 0,
   }));
 
+  const platformLabelVi =
+    parsedShortVideo?.platform === 'tiktok' ? 'TikTok' : 'YouTube Shorts';
+  const platformLabelEn =
+    parsedShortVideo?.platform === 'tiktok' ? 'TikTok' : 'YouTube Shorts';
+
   const ai = createFreeGeminiClient();
   const promptInputText = [
-    params.topic ? `User Premise / Story Core:\n${params.topic.trim()}` : '',
-    sourceTitle ? `Story Title:\n${sourceTitle}` : '',
-    sourceText ? `Reference Facts / Story Material:\n${sourceText.slice(0, 10000)}` : '',
+    isShortVideoMode && parsedShortVideo
+      ? `Source ${platformLabelEn} Video URL: ${parsedShortVideo.canonicalUrl}`
+      : '',
+    shortVideoContext?.title ? `${platformLabelEn} Video Title / Caption:\n${shortVideoContext.title}` : '',
+    shortVideoContext?.authorName ? `${platformLabelEn} Creator / Channel:\n${shortVideoContext.authorName}` : '',
+    shortVideoContext?.description && shortVideoContext.description !== shortVideoContext.title
+      ? `${platformLabelEn} Video Description:\n${shortVideoContext.description.slice(0, 2500)}`
+      : '',
+    params.videoPlotSummary
+      ? `Verified Storyline Extracted From The ${platformLabelEn} Video (stay 100% faithful to this plot):\n${params.videoPlotSummary.slice(0, 2500)}`
+      : '',
+    params.topic ? `User Premise / Additional Direction:\n${params.topic.trim()}` : '',
+    !shortVideoContext?.title && sourceTitle ? `Story Title:\n${sourceTitle}` : '',
+    !shortVideoContext?.description && sourceText ? `Reference Facts / Story Material:\n${sourceText.slice(0, 10000)}` : '',
     params.previousStoryContext
       ? `Previous Chapters Continuity (Continue DIRECTLY from this plot point, do NOT repeat events already told):\n${params.previousStoryContext.slice(0, 4000)}`
       : '',
@@ -1102,6 +1573,12 @@ export async function generateStoryArticleWithAi(params: StoryGenerateParams): P
       ? 'Kể theo ngôi thứ ba toàn tri, miêu tả sâu tâm lý nhân vật và bối cảnh điện ảnh.'
       : 'Tell the story in cinematic third-person narrative with rich character depth and dialogue.';
 
+  const shortVideoFidelityInstruction = isShortVideoMode
+    ? language === 'vi'
+      ? `\n7. CHUYỂN THỂ TỪ VIDEO ${platformLabelVi.toUpperCase()}: Bạn PHẢI xem kỹ toàn bộ hình ảnh, hành động, biểu cảm nhân vật, phụ đề/chữ hiển thị trên màn hình, lời thoại / lời dẫn và cú twist cuối cùng trong video ${platformLabelVi} đính kèm (lưu ý: tiêu đề/hashtag đăng kèm có thể rất chung chung, cốt truyện thật nằm trong hình ảnh & âm thanh của video). Chuyển thể TRUNG THỰC 100% cốt truyện, nhân vật, bối cảnh và kết cục của video đó thành bộ truyện ${chapterCount} chương sống động, giàu cảm xúc (mở rộng chiều sâu tâm lý và chi tiết điện ảnh nhưng tuyệt đối KHÔNG bịa ra một câu chuyện khác không liên quan đến video). Đồng thời điền trường "videoPlotSummary" (3–5 câu ngắn tóm tắt đúng diễn biến thực tế trong video).`
+      : `\n7. ${platformLabelEn.toUpperCase()} SHORT VIDEO ADAPTATION: Watch and listen carefully to the ENTIRE attached ${platformLabelEn} video—every visual scene, character appearance and expression, action, on-screen caption/subtitle, spoken dialogue/narration, and ending twist (note: social captions/hashtags may be generic, so prioritize what actually happens in the video visuals and audio). Faithfully adapt THAT exact storyline, characters, setting, and resolution into the ${chapterCount}-chapter serialized story (expanding emotional depth, sensory detail, and pacing cinematically without inventing an unrelated story). Also populate "videoPlotSummary" with a clear 3–5 sentence summary of what actually happens in the video.`
+    : '';
+
   const systemInstruction =
     language === 'vi'
       ? `Bạn là nhà văn viết truyện dài kỳ chuyên nghiệp cho website https://movieshd4k.com/.
@@ -1111,7 +1588,7 @@ Nhiệm vụ hiện tại: Sáng tác ĐÚNG ${batchTotal} chương (từ Chươ
 3. ĐỘ DÀI & PHONG CÁCH XUỐNG DÒNG LIÊN TỤC: MỖI CHƯƠNG dài TẦM 500 TỪ (460–580 từ MỖI CHƯƠNG) nhưng PHẢI chia thành 16–24 đoạn ngắn trong mảng "paragraphs".
 4. QUY TẮC 1–3 DÒNG MỖI ĐOẠN: MỖI phần tử trong "paragraphs" CHỈ DÀI ĐÚNG 1 ĐẾN 3 DÒNG (1–2 câu ngắn, khoảng 15–38 từ), tuyệt đối KHÔNG viết đoạn văn dài 4–8 dòng. Tách riêng từng hành động nhỏ, ánh mắt, lời thoại, khoảng lặng suy tư thành từng đoạn 1–3 dòng xuống dòng liên tục để kéo dài mạch truyện cuốn hút và dễ đọc.
 5. Số thứ tự chapterNumber trong JSON phải đánh đúng từ ${batchStart} đến ${batchEnd}.
-6. Phong cách: ${styleGuide}. Góc nhìn: ${povInstruction}.`
+6. Phong cách: ${styleGuide}. Góc nhìn: ${povInstruction}.${shortVideoFidelityInstruction}`
       : `You are a professional serialized fiction author writing multi-chapter stories for https://movieshd4k.com/.
 Current assignment: Write EXACTLY ${batchTotal} connected chapters (Chapters ${batchStart} through ${batchEnd} of a ${chapterCount}-chapter series):
 1. ${batchStart === 1 ? 'CHAPTER 1 IS THE MAIN STORY CONTENT: Hook readers immediately, introduce core characters, setting, and central conflict, ending on a cliffhanger leading into Chapter 2.' : `CHAPTERS ${batchStart}..${batchEnd}: Continue DIRECTLY from Chapter ${batchStart - 1} with fresh escalating events, vivid dialogue, and zero repetition.`}
@@ -1119,7 +1596,7 @@ Current assignment: Write EXACTLY ${batchTotal} connected chapters (Chapters ${b
 3. STRICT WORD COUNT & LINE-BREAK PACING: EVERY SINGLE CHAPTER must be around 500 words (460–580 words PER CHAPTER), broken into 16–24 short micro-paragraphs in the "paragraphs" array.
 4. STRICT 1–3 LINE RULE: EVERY item in "paragraphs" MUST be ONLY 1 to 3 short lines (1–2 crisp sentences, ~15–38 words max). NEVER write dense 4+ line blocks! Break actions, dialogue beats, reactions, and quiet pauses onto separate 1–3 line paragraphs with continuous line breaks to stretch the story pace effortlessly.
 5. Set chapterNumber in JSON cleanly from ${batchStart} to ${batchEnd}.
-6. Style: ${styleGuide}. POV: ${povInstruction}.`;
+6. Style: ${styleGuide}. POV: ${povInstruction}.${shortVideoFidelityInstruction}`;
 
   let usedGemini = false;
   let warning = '';
@@ -1127,114 +1604,232 @@ Current assignment: Write EXACTLY ${batchTotal} connected chapters (Chapters ${b
   let generatedSlug = params.existingSlug || slugifyStory(generatedTitle);
   let generatedExcerpt = '';
   let generatedTags: string[] = [];
+  let generatedVideoPlotSummary = (params.videoPlotSummary || '').trim();
   let chapters: StoryChapterPayload[] = [];
 
+  const storyResponseSchema = {
+    type: Type.OBJECT,
+    properties: {
+      title: { type: Type.STRING },
+      slug: { type: Type.STRING },
+      excerpt: { type: Type.STRING },
+      videoPlotSummary: { type: Type.STRING },
+      tags: {
+        type: Type.ARRAY,
+        items: { type: Type.STRING },
+      },
+      chapters: {
+        type: Type.ARRAY,
+        items: {
+          type: Type.OBJECT,
+          properties: {
+            chapterNumber: { type: Type.INTEGER },
+            heading: { type: Type.STRING },
+            summary: { type: Type.STRING },
+            paragraphs: {
+              type: Type.ARRAY,
+              items: { type: Type.STRING },
+            },
+          },
+          required: ['chapterNumber', 'heading', 'paragraphs'],
+        },
+      },
+    },
+    required: ['title', 'slug', 'excerpt', 'tags', 'chapters'],
+  };
+
+  const applyParsedStoryJson = (rawJson: string) => {
+    const parsed = JSON.parse(rawJson);
+    if (!isContinuationBatch && parsed.title) generatedTitle = String(parsed.title).trim();
+    if (!params.existingSlug && parsed.slug) {
+      generatedSlug = slugifyStory(String(parsed.slug)) || slugifyStory(generatedTitle);
+    }
+    if (parsed.excerpt) generatedExcerpt = String(parsed.excerpt).trim();
+    if (parsed.videoPlotSummary && typeof parsed.videoPlotSummary === 'string') {
+      generatedVideoPlotSummary = parsed.videoPlotSummary.trim();
+    }
+    if (Array.isArray(parsed.tags)) {
+      generatedTags = parsed.tags.map((t: any) => String(t).trim()).filter(Boolean).slice(0, 8);
+    }
+    if (Array.isArray(parsed.chapters) && parsed.chapters.length > 0) {
+      const baseSlug = generatedSlug || slugifyStory(generatedTitle) || `story-${Date.now()}`;
+      chapters = parsed.chapters.slice(0, batchTotal).map((ch: any, idx: number) => {
+        const chNum = batchStart + idx;
+        const isMain = chNum === 1;
+        const heading = String(
+          ch.heading ||
+            (language === 'vi'
+              ? isMain
+                ? 'Chương 1 (Nội dung chính)'
+                : `Chương ${chNum}`
+              : isMain
+              ? 'Chapter 1 (Main Story)'
+              : `Chapter ${chNum}`)
+        ).trim();
+        const paras = Array.isArray(ch.paragraphs)
+          ? ch.paragraphs.map((p: any) => String(p).trim()).filter(Boolean)
+          : [];
+        const contentHtml = buildSingleChapterHtml({
+          heading,
+          paragraphs: paras,
+          sharedCoverImageUrl: singleCoverUrl,
+          storyTitle: generatedTitle,
+        });
+        return {
+          chapterNumber: chNum,
+          heading,
+          slug: isMain ? baseSlug : `${baseSlug}-chuong-${chNum}`,
+          contentHtml,
+          excerpt: String(ch.summary || paras[0] || generatedTitle).slice(0, 160),
+          wordCount: countWords(contentHtml),
+          isMainContent: isMain,
+        };
+      });
+      usedGemini = true;
+    }
+  };
+
+  const baseWriteDirective = `Write ${batchTotal} tightly linked chapters numbered strictly from Chapter ${batchStart} to Chapter ${batchEnd} (out of ${chapterCount} total chapters) in ${
+    language === 'vi' ? 'Vietnamese' : 'English'
+  }. EACH chapter MUST be ~500 words divided into 16-24 ultra-readable short paragraphs where every single paragraph is strictly 1-3 lines (15-38 words max, continuous line breaks). Return strictly valid JSON matching the schema.`;
+
   if (ai) {
+    const shouldAttachVideoMedia = Boolean(
+      isShortVideoMode && parsedShortVideo && (!isContinuationBatch || !generatedVideoPlotSummary)
+    );
+
+    let attachedMediaPart:
+      | { fileData: { fileUri: string; mimeType: string } }
+      | { inlineData: { mimeType: string; data: string } }
+      | null = null;
+    let tiktokVideoStreamUnavailable = false;
+
+    if (shouldAttachVideoMedia && parsedShortVideo) {
+      if (parsedShortVideo.platform === 'youtube') {
+        attachedMediaPart = {
+          fileData: {
+            fileUri: parsedShortVideo.canonicalWatchUrl,
+            mimeType: 'video/mp4',
+          },
+        };
+      } else if (parsedShortVideo.platform === 'tiktok') {
+        const dlUrl = shortVideoContext?.videoDownloadUrl;
+        const downloaded = dlUrl ? await downloadTikTokVideoBytesForGemini(dlUrl) : null;
+        if (downloaded) {
+          attachedMediaPart = {
+            inlineData: {
+              mimeType: downloaded.mimeType,
+              data: downloaded.base64,
+            },
+          };
+        } else {
+          tiktokVideoStreamUnavailable = true;
+        }
+      }
+    }
+
     try {
+      if (tiktokVideoStreamUnavailable) {
+        const hasUsableTikTokText = Boolean(
+          (shortVideoContext?.title && shortVideoContext.title.length >= 6) ||
+            (shortVideoContext?.description && shortVideoContext.description.length >= 15) ||
+            params.topic.trim().length >= 10
+        );
+        if (!hasUsableTikTokText) {
+          throw createHttpError(
+            'Không thể tải luồng video TikTok này (video có thể đang để riêng tư, bị xóa hoặc giới hạn khu vực). Vui lòng kiểm tra lại link TikTok công khai hoặc nhập thêm ghi chú ngắn.',
+            422
+          );
+        }
+      }
+
+      const contentsPayload = attachedMediaPart
+        ? [
+            attachedMediaPart,
+            {
+              text: `${promptInputText}\n\nWatch and listen to the attached ${platformLabelEn} video from start to finish, summarize its real plot in "videoPlotSummary", and ${baseWriteDirective}`,
+            },
+          ]
+        : `${promptInputText}\n\n${baseWriteDirective}`;
+
       const response = await ai.models.generateContent({
         model: STORY_AI_MODEL,
-        contents: `${promptInputText}\n\nWrite ${batchTotal} tightly linked chapters numbered strictly from Chapter ${batchStart} to Chapter ${batchEnd} (out of ${chapterCount} total chapters) in ${
-          language === 'vi' ? 'Vietnamese' : 'English'
-        }. EACH chapter MUST be ~500 words divided into 16-24 ultra-readable short paragraphs where every single paragraph is strictly 1-3 lines (15-38 words max, continuous line breaks). Return strictly valid JSON matching the schema.`,
+        contents: contentsPayload,
         config: {
           systemInstruction,
           responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              title: { type: Type.STRING },
-              slug: { type: Type.STRING },
-              excerpt: { type: Type.STRING },
-              tags: {
-                type: Type.ARRAY,
-                items: { type: Type.STRING },
-              },
-              chapters: {
-                type: Type.ARRAY,
-                items: {
-                  type: Type.OBJECT,
-                  properties: {
-                    chapterNumber: { type: Type.INTEGER },
-                    heading: { type: Type.STRING },
-                    summary: { type: Type.STRING },
-                    paragraphs: {
-                      type: Type.ARRAY,
-                      items: { type: Type.STRING },
-                    },
-                  },
-                  required: ['chapterNumber', 'heading', 'paragraphs'],
-                },
-              },
-            },
-            required: ['title', 'slug', 'excerpt', 'tags', 'chapters'],
-          },
+          responseSchema: storyResponseSchema,
         },
       });
 
       const rawJson = (response.text || '').trim();
       if (rawJson) {
-        const parsed = JSON.parse(rawJson);
-        if (!isContinuationBatch && parsed.title) generatedTitle = String(parsed.title).trim();
-        if (!params.existingSlug && parsed.slug) {
-          generatedSlug = slugifyStory(String(parsed.slug)) || slugifyStory(generatedTitle);
-        }
-        if (parsed.excerpt) generatedExcerpt = String(parsed.excerpt).trim();
-        if (Array.isArray(parsed.tags)) {
-          generatedTags = parsed.tags.map((t: any) => String(t).trim()).filter(Boolean).slice(0, 8);
-        }
-        if (Array.isArray(parsed.chapters) && parsed.chapters.length > 0) {
-          const baseSlug = generatedSlug || slugifyStory(generatedTitle) || `story-${Date.now()}`;
-          chapters = parsed.chapters.slice(0, batchTotal).map((ch: any, idx: number) => {
-            const chNum = batchStart + idx;
-            const isMain = chNum === 1;
-            const heading = String(
-              ch.heading ||
-                (language === 'vi'
-                  ? isMain
-                    ? 'Chương 1 (Nội dung chính)'
-                    : `Chương ${chNum}`
-                  : isMain
-                  ? 'Chapter 1 (Main Story)'
-                  : `Chapter ${chNum}`)
-            ).trim();
-            const paras = Array.isArray(ch.paragraphs)
-              ? ch.paragraphs.map((p: any) => String(p).trim()).filter(Boolean)
-              : [];
-            const contentHtml = buildSingleChapterHtml({
-              heading,
-              paragraphs: paras,
-              sharedCoverImageUrl: singleCoverUrl,
-              storyTitle: generatedTitle,
-            });
-            return {
-              chapterNumber: chNum,
-              heading,
-              slug: isMain ? baseSlug : `${baseSlug}-chuong-${chNum}`,
-              contentHtml,
-              excerpt: String(ch.summary || paras[0] || generatedTitle).slice(0, 160),
-              wordCount: countWords(contentHtml),
-              isMainContent: isMain,
-            };
-          });
-          usedGemini = true;
+        applyParsedStoryJson(rawJson);
+        if (tiktokVideoStreamUnavailable) {
+          warning =
+            'Không tải được trực tiếp luồng MP4 của video TikTok này — AI đã viết truyện dựa trên mô tả/tiêu đề video và ghi chú của bạn.';
         }
       }
     } catch (err: any) {
+      if (typeof err?.statusCode === 'number') {
+        throw err;
+      }
       const msg = String(err?.message || err || '');
-      warning =
-        msg.includes('429') || msg.toLowerCase().includes('quota')
-          ? 'Gemini Free Tier đang chạm giới hạn lượt gọi tạm thời — đã dựng bộ chương ~500 từ/chương dự phòng để bạn chỉnh sửa ngay.'
-          : `Không gọi được Gemini Free Tier (${msg.slice(0, 120)}) — đã tạo bộ chương dự phòng.`;
+
+      // If direct video streaming failed (e.g., region/age restriction), retry once using real video title & description
+      if (attachedMediaPart) {
+        const hasUsableTextMetadata = Boolean(
+          (shortVideoContext?.title && shortVideoContext.title.length >= 4) ||
+            (shortVideoContext?.description && shortVideoContext.description.length >= 15) ||
+            params.topic.trim().length >= 10
+        );
+
+        if (hasUsableTextMetadata) {
+          try {
+            const textRetryRes = await ai.models.generateContent({
+              model: STORY_AI_MODEL,
+              contents: `${promptInputText}\n\nBased faithfully on the ${platformLabelEn} video title, creator, description, and user notes above, fill "videoPlotSummary" and ${baseWriteDirective}`,
+              config: {
+                systemInstruction,
+                responseMimeType: 'application/json',
+                responseSchema: storyResponseSchema,
+              },
+            });
+            const retryJson = (textRetryRes.text || '').trim();
+            if (retryJson) {
+              applyParsedStoryJson(retryJson);
+              warning = `Video ${platformLabelVi} này không cho phép đọc luồng hình ảnh trực tiếp — AI đã tự động viết trọn bộ truyện dựa trên tiêu đề và mô tả thực của video.`;
+            }
+          } catch (retryErr: any) {
+            const retryMsg = String(retryErr?.message || retryErr || '');
+            warning =
+              retryMsg.includes('429') || retryMsg.toLowerCase().includes('quota')
+                ? 'Gemini Free Tier đang chạm giới hạn lượt gọi tạm thời — đã dựng bộ chương ~500 từ/chương dự phòng để bạn chỉnh sửa ngay.'
+                : `Không thể phân tích video ${platformLabelVi} qua Gemini (${retryMsg.slice(0, 120)}) — đã tạo bộ chương dự phòng từ tiêu đề video.`;
+          }
+        } else {
+          throw createHttpError(
+            `Không thể đọc nội dung video ${platformLabelVi} này (video có thể ở chế độ riêng tư, bị xóa hoặc bị giới hạn độ tuổi). Vui lòng kiểm tra lại link công khai hoặc thêm ghi chú ngắn về nội dung video.`,
+            422
+          );
+        }
+      } else {
+        warning =
+          msg.includes('429') || msg.toLowerCase().includes('quota')
+            ? 'Gemini Free Tier đang chạm giới hạn lượt gọi tạm thời — đã dựng bộ chương ~500 từ/chương dự phòng để bạn chỉnh sửa ngay.'
+            : `Không gọi được Gemini Free Tier (${msg.slice(0, 120)}) — đã tạo bộ chương dự phòng.`;
+      }
     }
   } else {
-    warning =
-      'Chưa phát hiện GEMINI_API_KEY trên máy chủ — đã tạo bộ truyện nhiều chương (~500 từ/chương) dùng chung 1 ảnh đại diện để bạn chỉnh sửa hoặc thêm key để AI viết sâu hơn.';
+    warning = isShortVideoMode
+      ? `Chưa phát hiện GEMINI_API_KEY trên máy chủ — chưa thể xem trực tiếp video ${platformLabelVi} bằng AI; đã dựng bộ chương dự phòng từ thông tin video.`
+      : 'Chưa phát hiện GEMINI_API_KEY trên máy chủ — đã tạo bộ truyện nhiều chương (~500 từ/chương) dùng chung 1 ảnh đại diện để bạn chỉnh sửa hoặc thêm key để AI viết sâu hơn.';
   }
 
   if (chapters.length === 0) {
     const fallback = buildFallbackMultiChapterStory({
-      title: generatedTitle,
-      sourceText: sourceText || params.topic,
+      title: generatedTitle || shortVideoContext?.title || `${platformLabelEn} Story`,
+      sourceText: sourceText || shortVideoContext?.description || params.topic || shortVideoContext?.title || '',
       language,
       chapterCount,
       batchStartChapter: batchStart,
@@ -1268,7 +1863,39 @@ Current assignment: Write EXACTLY ${batchTotal} connected chapters (Chapters ${b
     readingMinutes,
     featuredImageUrl: singleCoverUrl,
     images: singleCoverList,
-    sourceUrl: cleanSourceUrl || undefined,
+    sourceUrl: (parsedShortVideo?.canonicalUrl || cleanSourceUrl) || undefined,
+    ...(generatedVideoPlotSummary ? { videoPlotSummary: generatedVideoPlotSummary } : {}),
+    ...(parsedShortVideo
+      ? {
+          shortVideoMeta: {
+            platform: parsedShortVideo.platform,
+            videoId: shortVideoContext?.videoId || parsedShortVideo.videoId,
+            isShorts:
+              parsedShortVideo.platform === 'tiktok' ? true : parsedShortVideo.isShorts,
+            title: shortVideoContext?.title || sourceTitle || generatedTitle,
+            authorName: shortVideoContext?.authorName || '',
+            authorHandle: shortVideoContext?.authorHandle || undefined,
+            durationSeconds: shortVideoContext?.durationSeconds,
+            thumbnailUrl:
+              shortVideoContext?.bestThumbnailUrl ||
+              (parsedShortVideo.platform === 'youtube' ? parsedShortVideo.thumbnailUrl : ''),
+            canonicalUrl: shortVideoContext?.canonicalUrl || parsedShortVideo.canonicalUrl,
+          },
+        }
+      : {}),
+    ...(parsedShortVideo && parsedShortVideo.platform === 'youtube'
+      ? {
+          youtubeMeta: {
+            videoId: parsedShortVideo.videoId,
+            isShorts: parsedShortVideo.isShorts,
+            title: shortVideoContext?.title || sourceTitle || generatedTitle,
+            authorName: shortVideoContext?.authorName || '',
+            thumbnailUrl: shortVideoContext?.bestThumbnailUrl || parsedShortVideo.thumbnailUrl,
+            canonicalWatchUrl: parsedShortVideo.canonicalWatchUrl,
+            canonicalShortsUrl: parsedShortVideo.canonicalShortsUrl,
+          },
+        }
+      : {}),
   };
 }
 
