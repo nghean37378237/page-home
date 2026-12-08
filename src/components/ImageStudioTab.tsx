@@ -16,16 +16,7 @@ import {
   RatioOption,
 } from '../data/collageData';
 import { QuizImageStudioPanel } from './QuizImageStudioPanel';
-import { ImageEnhanceModal } from './ImageEnhanceModal';
-import {
-  ENHANCE_PRESETS,
-  EnhanceParams,
-  EnhancePresetId,
-  enhanceImageSource,
-  getCollageSlotPolishParams,
-  getPresetParams,
-  renderCrispCollageSlotCanvas,
-} from '../utils/imageEnhancer';
+import { renderCrispCollageSlotCanvas } from '../utils/imageEnhancer';
 import {
   SaveImageConfirmModal,
   PendingFallbackSaveData,
@@ -133,18 +124,10 @@ type CircleQuickSnapPos =
   | 'center';
 
 // Kiểm tra & tự động loại bỏ ảnh mẫu mặc định khi người dùng tải ảnh mới lên kho
-const isDefaultSamplePhoto = (
-  url: string,
-  originalsMap: Record<string, string>
-): boolean => {
-  const orig = originalsMap[url] || url;
-  return SAMPLE_STUDIO_IMAGES.includes(orig);
-};
+const isDefaultSamplePhoto = (url: string): boolean => SAMPLE_STUDIO_IMAGES.includes(url);
 
-const stripDefaultSamplePhotos = (
-  photos: string[],
-  originalsMap: Record<string, string>
-): string[] => photos.filter((url) => !isDefaultSamplePhoto(url, originalsMap));
+const stripDefaultSamplePhotos = (photos: string[]): string[] =>
+  photos.filter((url) => !isDefaultSamplePhoto(url));
 
 // Danh sách toàn bộ các mẫu khung 3 ảnh cho bài viết (KHÔNG dùng khung tròn, bỏ 3 cột dọc, không gồm Story 9:16)
 const POST_3_PHOTO_PRESETS: CollagePreset[] = COLLAGE_PRESETS.filter(
@@ -662,60 +645,6 @@ export function ImageStudioTab({
   const [isExporting, setIsExporting] = useState<boolean>(false);
   const [pendingSaveDialog, setPendingSaveDialog] = useState<PendingFallbackSaveData | null>(null);
 
-  // --- PRE-COLLAGE IMAGE SHARPENING & BEAUTY ENHANCEMENT STATE ---
-  const [autoEnhanceOnUpload, setAutoEnhanceOnUpload] = useState<boolean>(() => {
-    try {
-      const saved = localStorage.getItem('celeb24h_auto_enhance_v1');
-      return saved === null ? true : saved === '1';
-    } catch {
-      return true;
-    }
-  });
-  const [enhancePresetId, setEnhancePresetId] = useState<EnhancePresetId>(() => {
-    try {
-      const saved = localStorage.getItem('celeb24h_enhance_preset_v2') as EnhancePresetId | null;
-      if (
-        saved === 'natural_pro' ||
-        saved === 'net_cang_hd' ||
-        saved === 'studio_beauty' ||
-        saved === 'rescue_blur' ||
-        saved === 'original_sharp'
-      ) {
-        return saved;
-      }
-    } catch {
-      // ignore storage errors
-    }
-    return 'natural_pro';
-  });
-  const [customEnhanceParams, setCustomEnhanceParams] = useState<EnhanceParams>(() =>
-    getPresetParams('natural_pro')
-  );
-  // Maps enhanced dataUrl -> untouched original src (never double-sharpen, enables instant 1-click revert)
-  const [enhancedOriginalsMap, setEnhancedOriginalsMap] = useState<Record<string, string>>({});
-  const [isEnhancingBatch, setIsEnhancingBatch] = useState<boolean>(false);
-  const [enhanceProgressLabel, setEnhanceProgressLabel] = useState<string>('');
-  const [enhanceModalIndex, setEnhanceModalIndex] = useState<number | null>(null);
-
-  useEffect(() => {
-    try {
-      localStorage.setItem('celeb24h_auto_enhance_v1', autoEnhanceOnUpload ? '1' : '0');
-    } catch {
-      // ignore
-    }
-  }, [autoEnhanceOnUpload]);
-
-  useEffect(() => {
-    if (enhancePresetId !== 'custom') {
-      try {
-        localStorage.setItem('celeb24h_enhance_preset_v2', enhancePresetId);
-      } catch {
-        // ignore
-      }
-      setCustomEnhanceParams(getPresetParams(enhancePresetId));
-    }
-  }, [enhancePresetId]);
-
   // Dragging state for photo pan + natural aspect tracking so hidden cropped parts pan seamlessly without leaving blank edges
   const [draggingSlot, setDraggingSlot] = useState<number | null>(null);
   const [photoNaturalSizes, setPhotoNaturalSizes] = useState<
@@ -1157,62 +1086,13 @@ export function ImageStudioTab({
     }
   };
 
-  // Tự động làm nét HD & chỉnh màu tự nhiên cho các ảnh vừa chọn từ Hàng Chờ (Pinterest/Web) đưa vào Kho
-  const autoEnhanceSelectedSimilarUrls = async (rawUrls: string[]) => {
-    if (!autoEnhanceOnUpload || rawUrls.length === 0) return;
-    const targetParams = getPresetParams(enhancePresetId, customEnhanceParams);
-    setIsEnhancingBatch(true);
-    let enhancedDone = 0;
-    try {
-      for (let i = 0; i < rawUrls.length; i++) {
-        const rawUrl = rawUrls[i];
-        if (!rawUrl || enhancedOriginalsMap[rawUrl]) continue;
-        setEnhanceProgressLabel(`Đang làm nét HD ảnh #${i + 1}/${rawUrls.length}...`);
-        try {
-          const res = await enhanceImageSource(rawUrl, targetParams);
-          enhancedDone++;
-          setEnhancedOriginalsMap((prev) => ({
-            ...prev,
-            [res.enhancedDataUrl]: rawUrl,
-          }));
-          setUploadedPhotos((prev) =>
-            prev.map((p) => (p === rawUrl ? res.enhancedDataUrl : p))
-          );
-          setSlotAssignments((oldSlots) => {
-            let changed = false;
-            const next = { ...oldSlots };
-            Object.keys(next).forEach((k) => {
-              const sk = Number(k);
-              if (next[sk] === rawUrl) {
-                next[sk] = res.enhancedDataUrl;
-                changed = true;
-              }
-            });
-            return changed ? next : oldSlots;
-          });
-        } catch {
-          // Giữ ảnh gốc nếu trình duyệt không đọc được nguồn ngoài; bước xuất 2K vẫn tự làm nét per-slot
-        }
-      }
-      if (enhancedDone > 0) {
-        setExportNotice(
-          `✨ Đã tự động làm nét căng HD & chỉnh màu tự nhiên cho ${enhancedDone} ảnh trong kho!`
-        );
-        setTimeout(() => setExportNotice(null), 3500);
-      }
-    } finally {
-      setIsEnhancingBatch(false);
-      setEnhanceProgressLabel('');
-    }
-  };
-
   // Chọn 1 ảnh từ Hàng Chờ Ảnh Tương Tự đưa vào Kho Ảnh Tự Ghép
   const handleSelectSimilarToPool = (
     item: { url: string; alt: string },
     putAtFront: boolean = false
   ) => {
     setUploadedPhotos((prev) => {
-      const cleanedPrev = stripDefaultSamplePhotos(prev, enhancedOriginalsMap);
+      const cleanedPrev = stripDefaultSamplePhotos(prev);
       const removedSamples = cleanedPrev.length < prev.length;
       const filtered = cleanedPrev.filter((p) => p !== item.url);
       const nextPool = putAtFront ? [item.url, ...filtered] : [...filtered, item.url];
@@ -1224,7 +1104,7 @@ export function ImageStudioTab({
           });
         } else {
           activePreset.slots.forEach((slot, idx) => {
-            if (!nextSlots[slot.id] || isDefaultSamplePhoto(nextSlots[slot.id], enhancedOriginalsMap)) {
+            if (!nextSlots[slot.id] || isDefaultSamplePhoto(nextSlots[slot.id])) {
               nextSlots[slot.id] = nextPool[idx % Math.max(1, nextPool.length)] || '';
             }
           });
@@ -1241,11 +1121,10 @@ export function ImageStudioTab({
     setShowMultiFrameGallery(true);
     setExportNotice(
       putAtFront
-        ? 'Đã đưa ảnh tương tự lên vị trí #1 và đang tự động làm nét HD...'
-        : 'Đã thêm ảnh vào Kho Tự Ghép và đang tự động làm nét HD...'
+        ? 'Đã đưa ảnh tương tự lên vị trí #1!'
+        : 'Đã thêm ảnh gốc tự nhiên vào Kho Tự Ghép!'
     );
     setTimeout(() => setExportNotice(null), 3000);
-    void autoEnhanceSelectedSimilarUrls([item.url]);
   };
 
   // Chọn toàn bộ ảnh trong Hàng Chờ đưa vào Kho Ảnh Tự Ghép
@@ -1253,7 +1132,7 @@ export function ImageStudioTab({
     if (pendingSimilarImages.length === 0) return;
     const urlsToAdd = pendingSimilarImages.map((x) => x.url);
     setUploadedPhotos((prev) => {
-      const cleanedPrev = stripDefaultSamplePhotos(prev, enhancedOriginalsMap);
+      const cleanedPrev = stripDefaultSamplePhotos(prev);
       const removedSamples = cleanedPrev.length < prev.length;
       const existing = new Set(cleanedPrev);
       const combined = [...cleanedPrev, ...urlsToAdd.filter((u) => !existing.has(u))];
@@ -1263,7 +1142,7 @@ export function ImageStudioTab({
           if (
             removedSamples ||
             !nextSlots[slot.id] ||
-            isDefaultSamplePhoto(nextSlots[slot.id], enhancedOriginalsMap)
+            isDefaultSamplePhoto(nextSlots[slot.id])
           ) {
             nextSlots[slot.id] = combined[idx % Math.max(1, combined.length)] || '';
           }
@@ -1279,10 +1158,9 @@ export function ImageStudioTab({
     setPendingSimilarImages([]);
     setShowMultiFrameGallery(true);
     setExportNotice(
-      `Đã đưa toàn bộ ${urlsToAdd.length} ảnh vào Kho Tự Ghép — đang tự động làm nét HD & chỉnh màu tự nhiên...`
+      `Đã đưa toàn bộ ${urlsToAdd.length} ảnh tự nhiên vào Kho Tự Ghép!`
     );
     setTimeout(() => setExportNotice(null), 3500);
-    void autoEnhanceSelectedSimilarUrls(urlsToAdd);
   };
 
   // Hàm trích xuất toàn bộ ảnh từ Link Web, tự động ghép khung VÀ tự động tìm ảnh tương tự vào hàng chờ
@@ -1321,29 +1199,7 @@ export function ImageStudioTab({
         .map((img: ExtractedWebImageItem) => img.url)
         .filter(Boolean);
 
-      let finalPhotos = extractedPhotosRaw;
-      if (autoEnhanceOnUpload && extractedPhotosRaw.length > 0) {
-        const activeParams = getPresetParams(enhancePresetId, customEnhanceParams);
-        setIsEnhancingBatch(true);
-        setEnhanceProgressLabel(`Đang làm nét 0/${extractedPhotosRaw.length}...`);
-        try {
-          const { enhancedList, newOriginals } = await runEnhanceOnPhotoList(
-            extractedPhotosRaw,
-            activeParams,
-            {},
-            (done, total) => {
-              setEnhanceProgressLabel(`Đang làm nét ${done}/${total}...`);
-            }
-          );
-          finalPhotos = enhancedList;
-          if (Object.keys(newOriginals).length > 0) {
-            setEnhancedOriginalsMap((prev) => ({ ...prev, ...newOriginals }));
-          }
-        } finally {
-          setIsEnhancingBatch(false);
-          setEnhanceProgressLabel('');
-        }
-      }
+      const finalPhotos = extractedPhotosRaw;
 
       setUploadedPhotos(finalPhotos);
       setExtractedRawUrls(rawUrls);
@@ -1372,9 +1228,7 @@ export function ImageStudioTab({
       applyCustomRequirementToStudio(customRequirementText, finalPhotos, data.title);
 
       setExportNotice(
-        autoEnhanceOnUpload
-          ? `Đã lấy ${finalPhotos.length} ảnh & tự động làm nét HD trước khi ghép!`
-          : `Đã tự động lấy ${finalPhotos.length} ảnh từ bài "${(data.title || '').slice(0, 45)}..." vào Kho Tự Ghép & đang tìm thêm ảnh tương tự vào hàng chờ!`
+        `Đã tự động lấy ${finalPhotos.length} ảnh từ bài "${(data.title || '').slice(0, 45)}..." vào Kho Tự Ghép & đang tìm thêm ảnh tương tự vào hàng chờ!`
       );
       setTimeout(() => setExportNotice(null), 5000);
 
@@ -1466,198 +1320,6 @@ export function ImageStudioTab({
     setSlotTransforms({});
   };
 
-  // --- HELPER: LÀM NÉT QUANG HỌC & LÀM ĐẸP DANH SÁCH ẢNH (GIỮ NGUYÊN 100% ẢNH GỐC) ---
-  const runEnhanceOnPhotoList = async (
-    photosToProcess: string[],
-    paramsToUse: EnhanceParams,
-    existingOriginals: Record<string, string> = {},
-    onProgress?: (done: number, total: number) => void
-  ): Promise<{
-    enhancedList: string[];
-    newOriginals: Record<string, string>;
-    urlReplacements: Record<string, string>;
-    successCount: number;
-    lastError?: string;
-  }> => {
-    const newOriginals: Record<string, string> = {};
-    const urlReplacements: Record<string, string> = {};
-    const enhancedList = [...photosToProcess];
-    let successCount = 0;
-    let lastError: string | undefined;
-
-    for (let idx = 0; idx < photosToProcess.length; idx++) {
-      const curUrl = photosToProcess[idx];
-      if (!curUrl) continue;
-      const origUrl = existingOriginals[curUrl] || curUrl;
-      // Nhường main thread ngắn để UI mượt mà và cập nhật tiến độ
-      await new Promise((resolve) => window.setTimeout(resolve, 0));
-      try {
-        const res = await enhanceImageSource(origUrl, paramsToUse);
-        enhancedList[idx] = res.enhancedDataUrl;
-        newOriginals[res.enhancedDataUrl] = origUrl;
-        urlReplacements[curUrl] = res.enhancedDataUrl;
-        successCount++;
-      } catch (err) {
-        lastError =
-          err instanceof Error
-            ? err.message
-            : 'Không thể xử lý làm nét ảnh này.';
-      } finally {
-        onProgress?.(idx + 1, photosToProcess.length);
-      }
-    }
-
-    return { enhancedList, newOriginals, urlReplacements, successCount, lastError };
-  };
-
-  // Làm nét & Đẹp toàn bộ ảnh hiện có trong Kho / Ảnh nguồn (từ ảnh gốc để không bị nét chồng nét)
-  const handleEnhanceAllUploadedPhotos = async (
-    presetOverride?: EnhancePresetId,
-    paramsOverride?: EnhanceParams
-  ) => {
-    if (uploadedPhotos.length === 0 || isEnhancingBatch) return;
-    const targetPresetId = presetOverride || enhancePresetId;
-    const targetParams = paramsOverride || getPresetParams(targetPresetId, customEnhanceParams);
-
-    if (presetOverride) setEnhancePresetId(presetOverride);
-    if (paramsOverride) setCustomEnhanceParams(paramsOverride);
-
-    setIsEnhancingBatch(true);
-    setEnhanceProgressLabel(`Đang chỉnh màu & nét 0/${uploadedPhotos.length}...`);
-    setExportNotice(
-      `Đang chỉnh màu đẹp tự nhiên & làm nét HD cho ${uploadedPhotos.length} ảnh (giữ nguyên 100% ảnh gốc)...`
-    );
-    try {
-      const snapshotPhotos = [...uploadedPhotos];
-      const { enhancedList, newOriginals, urlReplacements, successCount, lastError } =
-        await runEnhanceOnPhotoList(
-          snapshotPhotos,
-          targetParams,
-          enhancedOriginalsMap,
-          (done, total) => {
-            setEnhanceProgressLabel(`Đang chỉnh màu & nét ${done}/${total}...`);
-          }
-        );
-
-      if (successCount > 0) {
-        setEnhancedOriginalsMap((prev) => ({ ...prev, ...newOriginals }));
-        setUploadedPhotos(enhancedList);
-        setSlotAssignments((oldSlots) => {
-          const next = { ...oldSlots };
-          Object.keys(next).forEach((k) => {
-            const slotKey = Number(k);
-            const cur = next[slotKey];
-            if (cur && urlReplacements[cur]) {
-              next[slotKey] = urlReplacements[cur];
-            }
-          });
-          return next;
-        });
-        setExportNotice(
-          `Đã chỉnh màu đẹp tự nhiên & làm nét HD cho ${successCount}/${snapshotPhotos.length} ảnh (giữ nguyên 100% ảnh gốc)!`
-        );
-      } else {
-        setExportNotice(
-          lastError || 'Không thể xử lý làm nét cho các ảnh này (lỗi đọc dữ liệu ảnh).'
-        );
-      }
-      setTimeout(() => setExportNotice(null), 4000);
-    } finally {
-      setIsEnhancingBatch(false);
-      setEnhanceProgressLabel('');
-    }
-  };
-
-  // Làm nét 1 ảnh riêng lẻ trong Ảnh nguồn
-  const handleEnhanceSinglePhotoByIndex = async (
-    photoIndex: number,
-    presetOverride?: EnhancePresetId,
-    paramsOverride?: EnhanceParams
-  ) => {
-    const curUrl = uploadedPhotos[photoIndex];
-    if (!curUrl || isEnhancingBatch) return;
-    const origUrl = enhancedOriginalsMap[curUrl] || curUrl;
-    const targetPresetId = presetOverride || enhancePresetId;
-    const targetParams = paramsOverride || getPresetParams(targetPresetId, customEnhanceParams);
-
-    setIsEnhancingBatch(true);
-    setEnhanceProgressLabel(`Đang làm nét #${photoIndex + 1}...`);
-    try {
-      const res = await enhanceImageSource(origUrl, targetParams);
-      setEnhancedOriginalsMap((prev) => ({ ...prev, [res.enhancedDataUrl]: origUrl }));
-      setUploadedPhotos((prev) =>
-        prev.map((p, idx) => (idx === photoIndex ? res.enhancedDataUrl : p))
-      );
-      setSlotAssignments((oldSlots) => {
-        const next = { ...oldSlots };
-        Object.keys(next).forEach((k) => {
-          const sk = Number(k);
-          if (next[sk] === curUrl) next[sk] = res.enhancedDataUrl;
-        });
-        return next;
-      });
-      setExportNotice(`Đã làm nét căng ảnh #${photoIndex + 1} (${res.outputWidth}×${res.outputHeight})!`);
-      setTimeout(() => setExportNotice(null), 3200);
-    } catch (err) {
-      setExportNotice(
-        err instanceof Error
-          ? err.message
-          : `Không thể làm nét ảnh #${photoIndex + 1}.`
-      );
-      setTimeout(() => setExportNotice(null), 3500);
-    } finally {
-      setIsEnhancingBatch(false);
-      setEnhanceProgressLabel('');
-    }
-  };
-
-  // Khôi phục 1 ảnh về bản gốc
-  const handleRevertSinglePhotoToOriginal = (photoIndex: number) => {
-    const curUrl = uploadedPhotos[photoIndex];
-    if (!curUrl) return;
-    const origUrl = enhancedOriginalsMap[curUrl];
-    if (!origUrl) return;
-    setUploadedPhotos((prev) => prev.map((p, idx) => (idx === photoIndex ? origUrl : p)));
-    setSlotAssignments((oldSlots) => {
-      const next = { ...oldSlots };
-      Object.keys(next).forEach((k) => {
-        const sk = Number(k);
-        if (next[sk] === curUrl) next[sk] = origUrl;
-      });
-      return next;
-    });
-    setExportNotice(`Đã khôi phục ảnh gốc #${photoIndex + 1}.`);
-    setTimeout(() => setExportNotice(null), 2500);
-  };
-
-  // Khôi phục toàn bộ ảnh về bản gốc
-  const handleRevertAllPhotosToOriginal = () => {
-    if (uploadedPhotos.length === 0) return;
-    const replacementMap: Record<string, string> = {};
-    const revertedList = uploadedPhotos.map((p) => {
-      const orig = enhancedOriginalsMap[p];
-      if (orig) {
-        replacementMap[p] = orig;
-        return orig;
-      }
-      return p;
-    });
-    if (Object.keys(replacementMap).length === 0) return;
-    setUploadedPhotos(revertedList);
-    setSlotAssignments((oldSlots) => {
-      const next = { ...oldSlots };
-      Object.keys(next).forEach((k) => {
-        const sk = Number(k);
-        if (next[sk] && replacementMap[next[sk]]) {
-          next[sk] = replacementMap[next[sk]];
-        }
-      });
-      return next;
-    });
-    setExportNotice('Đã khôi phục toàn bộ về ảnh gốc ban đầu.');
-    setTimeout(() => setExportNotice(null), 2500);
-  };
-
   // Paste image directly from clipboard (Ctrl+V) anywhere in window
   useEffect(() => {
     const handlePaste = (e: ClipboardEvent) => {
@@ -1668,30 +1330,13 @@ export function ImageStudioTab({
           const file = items[i].getAsFile();
           if (file) {
             const reader = new FileReader();
-            reader.onload = async (event) => {
+            reader.onload = (event) => {
               const rawResult = event.target?.result as string;
               if (!rawResult) return;
-              let finalResult = rawResult;
-              let pasteError: string | null = null;
-              if (autoEnhanceOnUpload) {
-                try {
-                  const res = await enhanceImageSource(
-                    rawResult,
-                    getPresetParams(enhancePresetId, customEnhanceParams)
-                  );
-                  finalResult = res.enhancedDataUrl;
-                  setEnhancedOriginalsMap((prev) => ({
-                    ...prev,
-                    [res.enhancedDataUrl]: rawResult,
-                  }));
-                } catch (err) {
-                  pasteError = err instanceof Error ? err.message : null;
-                }
-              }
               setUploadedPhotos((prev) => {
-                const cleanedPrev = stripDefaultSamplePhotos(prev, enhancedOriginalsMap);
+                const cleanedPrev = stripDefaultSamplePhotos(prev);
                 const removedSamples = cleanedPrev.length < prev.length;
-                const nextPool = [finalResult, ...cleanedPrev];
+                const nextPool = [rawResult, ...cleanedPrev];
                 if (removedSamples) {
                   setExcludedPoolIndices([]);
                   setMultiFrameCustomIndices({});
@@ -1703,17 +1348,11 @@ export function ImageStudioTab({
                     return nextSlots;
                   });
                 } else if (activeSlotId !== null) {
-                  setSlotAssignments((prevSlots) => ({ ...prevSlots, [activeSlotId]: finalResult }));
+                  setSlotAssignments((prevSlots) => ({ ...prevSlots, [activeSlotId]: rawResult }));
                 }
                 return nextPool;
               });
-              setExportNotice(
-                pasteError
-                  ? `Đã dán ảnh gốc (${pasteError})`
-                  : autoEnhanceOnUpload
-                    ? 'Đã dán & tự động chỉnh màu tự nhiên, làm nét HD ảnh từ Clipboard!'
-                    : 'Đã dán ảnh từ Clipboard thành công!'
-              );
+              setExportNotice('Đã dán ảnh tự nhiên từ Clipboard thành công!');
               setTimeout(() => setExportNotice(null), 3500);
             };
             reader.readAsDataURL(file);
@@ -1723,7 +1362,7 @@ export function ImageStudioTab({
     };
     window.addEventListener('paste', handlePaste);
     return () => window.removeEventListener('paste', handlePaste);
-  }, [activeSlotId, activePreset.slots, autoEnhanceOnUpload, enhancePresetId, customEnhanceParams, enhancedOriginalsMap]);
+  }, [activeSlotId, activePreset.slots]);
 
   // Tự động bỏ viền đỏ chọn ô (activeSlotId) khi bấm ra ngoài ô ảnh hoặc nhấn Esc
   useEffect(() => {
@@ -1755,7 +1394,7 @@ export function ImageStudioTab({
     };
   }, [activeSlotId]);
 
-  // File Upload handler (hỗ trợ cả thêm vào kho hoặc thay mới toàn bộ kho ảnh + tự làm nét HD trước khi ghép)
+  // File Upload handler (giữ nguyên 100% ảnh gốc tự nhiên từ máy)
   const handleFileUpload = (
     e: React.ChangeEvent<HTMLInputElement>,
     mode: 'append' | 'replace' = 'append'
@@ -1767,39 +1406,15 @@ export function ImageStudioTab({
     const totalFiles = files.length;
     Array.from(files).forEach((file) => {
       const reader = new FileReader();
-      reader.onload = async (event) => {
+      reader.onload = (event) => {
         const result = event.target?.result as string;
         if (result) rawPhotos.push(result);
         loaded++;
         if (loaded === totalFiles) {
-          let finalPhotos = rawPhotos;
-          if (autoEnhanceOnUpload && rawPhotos.length > 0) {
-            setIsEnhancingBatch(true);
-            setEnhanceProgressLabel(`Đang làm nét 0/${rawPhotos.length}...`);
-            setExportNotice(`Đang tự động làm nét HD & tối ưu ${rawPhotos.length} ảnh trước khi ghép...`);
-            try {
-              const activeParams = getPresetParams(enhancePresetId, customEnhanceParams);
-              const { enhancedList, newOriginals } = await runEnhanceOnPhotoList(
-                rawPhotos,
-                activeParams,
-                {},
-                (done, total) => {
-                  setEnhanceProgressLabel(`Đang làm nét ${done}/${total}...`);
-                }
-              );
-              finalPhotos = enhancedList;
-              if (Object.keys(newOriginals).length > 0) {
-                setEnhancedOriginalsMap((prev) => ({ ...prev, ...newOriginals }));
-              }
-            } finally {
-              setIsEnhancingBatch(false);
-              setEnhanceProgressLabel('');
-            }
-          }
-
+          const finalPhotos = rawPhotos;
           setUploadedPhotos((prev) => {
             const keptExisting =
-              mode === 'replace' ? [] : stripDefaultSamplePhotos(prev, enhancedOriginalsMap);
+              mode === 'replace' ? [] : stripDefaultSamplePhotos(prev);
             const removedSamples = mode !== 'replace' && keptExisting.length < prev.length;
             const combined = [...finalPhotos, ...keptExisting];
             setSlotAssignments((oldSlots) => {
@@ -1811,7 +1426,7 @@ export function ImageStudioTab({
                   mode === 'replace' ||
                   removedSamples ||
                   !next[slot.id] ||
-                  isDefaultSamplePhoto(next[slot.id], enhancedOriginalsMap)
+                  isDefaultSamplePhoto(next[slot.id])
                 ) {
                   next[slot.id] = combined[idx % Math.max(1, combined.length)] || '';
                 }
@@ -1827,11 +1442,9 @@ export function ImageStudioTab({
           setShowMultiFrameGallery(true);
           setMultiFrameOffsets({});
           setExportNotice(
-            autoEnhanceOnUpload
-              ? `Đã tải & tự động chỉnh màu tự nhiên, làm nét HD ${finalPhotos.length} ảnh (đã tự bỏ ảnh mẫu mặc định)!`
-              : mode === 'replace'
-              ? `Đã thay mới Kho Tự Ghép bằng ${finalPhotos.length} ảnh tải lên từ máy!`
-              : `Đã tải ${finalPhotos.length} ảnh mới vào Kho Tự Ghép!`
+            mode === 'replace'
+              ? `Đã thay mới Kho Tự Ghép bằng ${finalPhotos.length} ảnh tự nhiên từ máy!`
+              : `Đã tải ${finalPhotos.length} ảnh tự nhiên mới vào Kho Tự Ghép!`
           );
           setTimeout(() => setExportNotice(null), 3500);
         }
@@ -3025,13 +2638,7 @@ export function ImageStudioTab({
         const clampedPanX = Math.max(-maxPanX, Math.min(maxPanX, transform.panX));
         const clampedPanY = Math.max(-maxPanY, Math.min(maxPanY, transform.panY));
 
-        // Render riêng từng ô ảnh theo đúng kích thước 2K bằng lấy mẫu nhiều bước + làm nét quang học & màu tự nhiên
-        // trước khi ghép lên khung (giữ nguyên độ sắc nét tuyệt đối cho chữ, viền bo góc và logo)
-        const slotSrc = slotPhotos[slot.id] || '';
-        const isAlreadyEnhanced = Boolean(slotSrc && enhancedOriginalsMap[slotSrc]);
-        const activeEnhanceParams = getPresetParams(enhancePresetId, customEnhanceParams);
-        const polishParams = getCollageSlotPolishParams(isAlreadyEnhanced, activeEnhanceParams);
-
+        // Render riêng từng ô ảnh theo đúng kích thước 2K giữ nguyên 100% ảnh gốc tự nhiên (không chạy bộ lọc làm nét/chỉnh màu)
         const crispSlotCanvas = renderCrispCollageSlotCanvas({
           img,
           slotW,
@@ -3042,7 +2649,7 @@ export function ImageStudioTab({
           clampedPanX,
           clampedPanY,
           rotateDeg: transform.rotate || 0,
-          polishParams,
+          polishParams: null,
         });
         ctx.drawImage(crispSlotCanvas, slotX, slotY, slotW, slotH);
       } else {
@@ -4367,32 +3974,6 @@ export function ImageStudioTab({
                       </button>
                     )}
 
-                    {uploadedPhotos.length > 0 && (
-                      <>
-                        <button
-                          type="button"
-                          disabled={isEnhancingBatch}
-                          onClick={() => void handleEnhanceAllUploadedPhotos()}
-                          className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-800 border border-indigo-200 text-[11px] font-bold cursor-pointer transition-colors disabled:opacity-50"
-                          title="Chỉnh màu đẹp tự nhiên (khử ám, da hồng ấm trong trẻo) & làm nét HD (giữ nguyên 100% ảnh gốc) cho toàn bộ ảnh trong kho"
-                        >
-                          <Sparkles className={`w-3 h-3 text-indigo-600 ${isEnhancingBatch ? 'animate-spin' : ''}`} />
-                          <span>
-                            {isEnhancingBatch ? enhanceProgressLabel || 'Đang chỉnh...' : 'Màu Tự Nhiên & Nét HD'}
-                          </span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setEnhanceModalIndex(0)}
-                          className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-white hover:bg-slate-100 text-slate-700 border border-slate-300 text-[11px] font-bold cursor-pointer transition-colors"
-                          title="Mở bảng so sánh Trước / Sau để chỉnh màu tự nhiên & độ nét trực tiếp"
-                        >
-                          <Eye className="w-3 h-3 text-rose-600" />
-                          <span>So sánh màu</span>
-                        </button>
-                      </>
-                    )}
-
                     <label className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-extrabold cursor-pointer shadow-2xs transition-colors">
                       <Upload className="w-3 h-3" />
                       <span>+ Tải Ảnh Máy</span>
@@ -4503,23 +4084,7 @@ export function ImageStudioTab({
                             >
                               ×
                             </button>
-                            {enhancedOriginalsMap[photo] && (
-                              <span
-                                className="absolute bottom-6 left-1 px-1 py-0.2 rounded bg-emerald-600/90 text-white text-[8px] font-black pointer-events-none"
-                                title="Đã làm nét & tối ưu HD"
-                              >
-                                HD✨
-                              </span>
-                            )}
                             <div className="absolute inset-x-0 bottom-0 bg-black/75 p-1 flex items-center justify-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
-                              <button
-                                type="button"
-                                onClick={() => void handleEnhanceSinglePhotoByIndex(idx)}
-                                className="px-1 py-0.5 rounded bg-indigo-600 text-white text-[9px] font-black cursor-pointer"
-                                title="Làm nét & làm đẹp riêng ảnh này"
-                              >
-                                ✨
-                              </button>
                               {idx !== 0 && (
                                 <button
                                   type="button"
@@ -6435,49 +6000,17 @@ export function ImageStudioTab({
                     </button>
                     <button
                       type="button"
-                      onClick={async () => {
-                        const applySamples = (list: string[]) => {
-                          setUploadedPhotos(list);
-                          setSlotAssignments((oldSlots) => {
-                            const next = { ...oldSlots };
-                            activePreset.slots.forEach((slot, sIdx) => {
-                              next[slot.id] = list[sIdx % Math.max(1, list.length)] || '';
-                            });
-                            return next;
+                      onClick={() => {
+                        setUploadedPhotos(SAMPLE_STUDIO_IMAGES);
+                        setSlotAssignments((oldSlots) => {
+                          const next = { ...oldSlots };
+                          activePreset.slots.forEach((slot, sIdx) => {
+                            next[slot.id] =
+                              SAMPLE_STUDIO_IMAGES[sIdx % Math.max(1, SAMPLE_STUDIO_IMAGES.length)] ||
+                              '';
                           });
-                        };
-                        if (autoEnhanceOnUpload) {
-                          setIsEnhancingBatch(true);
-                          setEnhanceProgressLabel(`Đang làm nét 0/${SAMPLE_STUDIO_IMAGES.length}...`);
-                          try {
-                            const activeParams = getPresetParams(enhancePresetId, customEnhanceParams);
-                            const { enhancedList, newOriginals, successCount, lastError } =
-                              await runEnhanceOnPhotoList(
-                                SAMPLE_STUDIO_IMAGES,
-                                activeParams,
-                                {},
-                                (done, total) => {
-                                  setEnhanceProgressLabel(`Đang làm nét ${done}/${total}...`);
-                                }
-                              );
-                            setEnhancedOriginalsMap((prev) => ({ ...prev, ...newOriginals }));
-                            applySamples(enhancedList);
-                            if (successCount > 0) {
-                              setExportNotice(
-                                `Đã nạp & làm nét HD ${successCount}/${SAMPLE_STUDIO_IMAGES.length} ảnh mẫu (giữ nguyên ảnh gốc)!`
-                              );
-                              setTimeout(() => setExportNotice(null), 3500);
-                            } else if (lastError) {
-                              setExportNotice(lastError);
-                              setTimeout(() => setExportNotice(null), 4000);
-                            }
-                          } finally {
-                            setIsEnhancingBatch(false);
-                            setEnhanceProgressLabel('');
-                          }
-                        } else {
-                          applySamples(SAMPLE_STUDIO_IMAGES);
-                        }
+                          return next;
+                        });
                       }}
                       className="text-[11px] font-bold text-slate-600 hover:text-rose-700 px-2 py-1 bg-slate-100 hover:bg-slate-200 rounded-md transition-colors cursor-pointer"
                     >
@@ -6513,202 +6046,49 @@ export function ImageStudioTab({
                   </div>
                 </div>
 
-                {/* THANH CHẾ ĐỘ LÀM NÉT QUANG HỌC & LÀM ĐẸP ẢNH GỐC TRƯỚC KHI GHÉP */}
-                {(() => {
-                  const enhancedCount = uploadedPhotos.filter((p) =>
-                    Boolean(enhancedOriginalsMap[p])
-                  ).length;
-                  return (
-                    <div className="flex flex-wrap items-center justify-between gap-1.5 px-2.5 py-1.5 rounded-xl bg-slate-50 border border-slate-200/90">
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <button
-                          type="button"
-                          id="btn-toggle-auto-enhance"
-                          onClick={() => setAutoEnhanceOnUpload((prev) => !prev)}
-                          aria-pressed={autoEnhanceOnUpload}
-                          className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[10.5px] font-bold border transition-colors cursor-pointer whitespace-nowrap ${
-                            autoEnhanceOnUpload
-                              ? 'bg-emerald-600 text-white border-emerald-700'
-                              : 'bg-white text-slate-600 border-slate-300 hover:bg-slate-100'
-                          }`}
-                          title="Khi bật, mọi ảnh mới tải lên từ máy hoặc từ link web sẽ tự động được làm nét HD và làm đẹp tự nhiên (giữ nguyên 100% ảnh gốc) trước khi đưa vào khung ghép"
-                        >
-                          <Sparkles className="w-3 h-3" />
-                          <span>
-                            Tự chỉnh màu & nét: {autoEnhanceOnUpload ? 'BẬT' : 'TẮT'}
-                          </span>
-                        </button>
-
-                        <div className="inline-flex items-center bg-white p-0.5 rounded-lg border border-slate-200 flex-wrap">
-                          {ENHANCE_PRESETS.map((presetOpt) => {
-                            const isSelected = enhancePresetId === presetOpt.id;
-                            return (
-                              <button
-                                key={presetOpt.id}
-                                type="button"
-                                disabled={isEnhancingBatch}
-                                onClick={() => {
-                                  setEnhancePresetId(presetOpt.id);
-                                  if (
-                                    uploadedPhotos.length > 0 &&
-                                    (autoEnhanceOnUpload || enhancedCount > 0)
-                                  ) {
-                                    void handleEnhanceAllUploadedPhotos(presetOpt.id);
-                                  }
-                                }}
-                                title={presetOpt.description}
-                                className={`px-2 py-0.5 rounded-md text-[10.5px] font-bold transition-colors cursor-pointer whitespace-nowrap disabled:opacity-60 ${
-                                  isSelected
-                                    ? presetOpt.id === 'natural_pro'
-                                      ? 'bg-rose-600 text-white'
-                                      : 'bg-slate-900 text-white'
-                                    : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
-                                }`}
-                              >
-                                {presetOpt.shortLabel}
-                              </button>
-                            );
-                          })}
-                        </div>
-                      </div>
-
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        {uploadedPhotos.length > 0 && (
-                          <>
-                            <button
-                              type="button"
-                              id="btn-enhance-all-photos"
-                              disabled={isEnhancingBatch}
-                              onClick={() => void handleEnhanceAllUploadedPhotos()}
-                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[10.5px] font-extrabold bg-rose-600 hover:bg-rose-700 disabled:opacity-60 text-white cursor-pointer transition-colors whitespace-nowrap tabular-nums"
-                              title="Chỉnh màu đẹp tự nhiên, khử ám mờ, cân sáng trong trẻo và làm nét quang học HD cho toàn bộ ảnh nguồn"
-                            >
-                              {isEnhancingBatch ? (
-                                <>
-                                  <RefreshCw className="w-3 h-3 animate-spin" />
-                                  <span>{enhanceProgressLabel || 'Đang chỉnh màu...'}</span>
-                                </>
-                              ) : enhancedCount === uploadedPhotos.length && enhancedCount > 0 ? (
-                                <>
-                                  <Check className="w-3 h-3" />
-                                  <span>Đã đẹp tự nhiên ({enhancedCount}/{uploadedPhotos.length})</span>
-                                </>
-                              ) : (
-                                <>
-                                  <Sparkles className="w-3 h-3" />
-                                  <span>Chỉnh màu & Nét ({uploadedPhotos.length} ảnh)</span>
-                                </>
-                              )}
-                            </button>
-
-                            <button
-                              type="button"
-                              id="btn-open-enhance-compare"
-                              onClick={() => setEnhanceModalIndex(0)}
-                              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[10.5px] font-bold bg-white hover:bg-slate-100 text-slate-700 border border-slate-300 cursor-pointer transition-colors whitespace-nowrap"
-                              title="Mở bảng so sánh Trước / Sau (zoom 1x–3x) để xem màu tự nhiên, độ nét và tinh chỉnh trực tiếp"
-                            >
-                              <Eye className="w-3 h-3 text-rose-600" />
-                              <span>So sánh & Tinh chỉnh</span>
-                            </button>
-
-                            {enhancedCount > 0 && (
-                              <button
-                                type="button"
-                                id="btn-revert-original-photos"
-                                onClick={handleRevertAllPhotosToOriginal}
-                                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[10.5px] font-bold bg-white hover:bg-rose-50 text-slate-600 hover:text-rose-700 border border-slate-200 cursor-pointer transition-colors whitespace-nowrap"
-                                title="Khôi phục toàn bộ ảnh về ảnh gốc ban đầu"
-                              >
-                                <RotateCcw className="w-3 h-3" />
-                                <span>Ảnh gốc</span>
-                              </button>
-                            )}
-                          </>
-                        )}
-                      </div>
-                    </div>
-                  );
-                })()}
-
                 {/* Dải ảnh thumbnails cuộn ngang */}
                 <div className="flex items-center space-x-2.5 overflow-x-auto pb-1.5 pt-0.5 scrollbar-thin">
-                  {uploadedPhotos.map((photo, idx) => {
-                    const isEnhanced = Boolean(enhancedOriginalsMap[photo]);
-                    return (
-                      <div
-                        key={idx}
-                        className={`relative group shrink-0 w-16 h-16 rounded-xl overflow-hidden border-2 shadow-2xs transition-all ${
-                          isEnhanced
-                            ? 'border-emerald-400 hover:border-rose-500'
-                            : 'border-slate-200 hover:border-rose-500'
-                        }`}
-                      >
-                        <img
-                          src={photo}
-                          alt={`Photo ${idx + 1}`}
-                          className="w-full h-full object-cover"
-                        />
-                        {isEnhanced && (
-                          <span
-                            className="absolute top-0.5 left-0.5 bg-emerald-600/95 text-white text-[8px] font-black px-1 py-0.2 rounded shadow-2xs pointer-events-none"
-                            title="Ảnh đã được làm nét & tối ưu HD"
+                  {uploadedPhotos.map((photo, idx) => (
+                    <div
+                      key={idx}
+                      className="relative group shrink-0 w-16 h-16 rounded-xl overflow-hidden border-2 border-slate-200 hover:border-rose-500 shadow-2xs transition-all"
+                    >
+                      <img
+                        src={photo}
+                        alt={`Photo ${idx + 1}`}
+                        className="w-full h-full object-cover"
+                      />
+                      <div className="absolute inset-0 bg-black/50 opacity-0 group-hover:opacity-100 transition-opacity flex flex-col items-center justify-center gap-1 p-1">
+                        <div className="flex items-center gap-1">
+                          <button
+                            type="button"
+                            data-keep-slot-selection="true"
+                            onClick={() => {
+                              const targetSlot = activeSlotId !== null ? activeSlotId : 0;
+                              setSlotAssignments((prev) => ({ ...prev, [targetSlot]: photo }));
+                            }}
+                            className="px-1.5 py-0.5 rounded bg-white text-slate-800 text-[9px] font-black hover:bg-rose-600 hover:text-white cursor-pointer"
+                            title="Gán vào ô đang chọn"
                           >
-                            HD✨
-                          </span>
-                        )}
-                        <div className="absolute inset-0 bg-black/50 opacity-0 group-hover:opacity-100 transition-opacity flex flex-col items-center justify-center gap-1 p-1">
-                          <div className="flex items-center gap-1">
-                            <button
-                              type="button"
-                              data-keep-slot-selection="true"
-                              onClick={() => {
-                                const targetSlot = activeSlotId !== null ? activeSlotId : 0;
-                                setSlotAssignments((prev) => ({ ...prev, [targetSlot]: photo }));
-                              }}
-                              className="px-1.5 py-0.5 rounded bg-white text-slate-800 text-[9px] font-black hover:bg-rose-600 hover:text-white cursor-pointer"
-                              title="Gán vào ô đang chọn"
-                            >
-                              Gán
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => setEnhanceModalIndex(idx)}
-                              className="p-1 rounded bg-indigo-600 text-white hover:bg-indigo-700 cursor-pointer"
-                              title="So sánh Trước/Sau & làm nét riêng ảnh này"
-                            >
-                              <Sparkles className="w-2.5 h-2.5" />
-                            </button>
-                          </div>
-                          <div className="flex items-center gap-1">
-                            {isEnhanced && (
-                              <button
-                                type="button"
-                                onClick={() => handleRevertSinglePhotoToOriginal(idx)}
-                                className="px-1 py-0.5 rounded bg-slate-800 text-white text-[8px] font-bold hover:bg-slate-700 cursor-pointer"
-                                title="Khôi phục ảnh gốc"
-                              >
-                                Gốc
-                              </button>
-                            )}
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setUploadedPhotos((prev) => prev.filter((_, i) => i !== idx));
-                              }}
-                              className="p-0.5 rounded bg-red-600 text-white hover:bg-red-700 cursor-pointer"
-                              title="Xóa ảnh"
-                            >
-                              <Trash2 className="w-2.5 h-2.5" />
-                            </button>
-                          </div>
+                            Gán
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setUploadedPhotos((prev) => prev.filter((_, i) => i !== idx));
+                            }}
+                            className="p-0.5 rounded bg-red-600 text-white hover:bg-red-700 cursor-pointer"
+                            title="Xóa ảnh"
+                          >
+                            <Trash2 className="w-2.5 h-2.5" />
+                          </button>
                         </div>
-                        <span className="absolute bottom-0.5 right-0.5 bg-black/60 text-white text-[9px] px-1 rounded font-bold">
-                          #{idx + 1}
-                        </span>
                       </div>
-                    );
-                  })}
+                      <span className="absolute bottom-0.5 right-0.5 bg-black/60 text-white text-[9px] px-1 rounded font-bold">
+                        #{idx + 1}
+                      </span>
+                    </div>
+                  ))}
 
                   {uploadedPhotos.length === 0 && (
                     <div className="w-full py-4 text-center text-xs text-slate-400 border-2 border-dashed border-slate-200 rounded-xl">
@@ -9292,43 +8672,6 @@ export function ImageStudioTab({
           </div>
         </div>
       )}
-      <ImageEnhanceModal
-        isOpen={enhanceModalIndex !== null}
-        onClose={() => setEnhanceModalIndex(null)}
-        photos={uploadedPhotos}
-        initialIndex={enhanceModalIndex ?? 0}
-        originalsMap={enhancedOriginalsMap}
-        presetId={enhancePresetId}
-        params={customEnhanceParams}
-        isBusyBatch={isEnhancingBatch}
-        batchProgressLabel={enhanceProgressLabel}
-        onApplySingle={(photoIdx, enhancedUrl, origSrc, nextPresetId, nextParams) => {
-          setEnhancePresetId(nextPresetId);
-          setCustomEnhanceParams(nextParams);
-          const prevUrl = uploadedPhotos[photoIdx];
-          setEnhancedOriginalsMap((prev) => ({ ...prev, [enhancedUrl]: origSrc }));
-          setUploadedPhotos((prev) =>
-            prev.map((p, idx) => (idx === photoIdx ? enhancedUrl : p))
-          );
-          if (prevUrl) {
-            setSlotAssignments((oldSlots) => {
-              const next = { ...oldSlots };
-              Object.keys(next).forEach((k) => {
-                const sk = Number(k);
-                if (next[sk] === prevUrl) next[sk] = enhancedUrl;
-              });
-              return next;
-            });
-          }
-          setExportNotice(`Đã áp dụng làm nét HD cho ảnh #${photoIdx + 1} (giữ nguyên ảnh gốc)!`);
-          setTimeout(() => setExportNotice(null), 3200);
-        }}
-        onApplyAll={async (nextPresetId, nextParams) => {
-          await handleEnhanceAllUploadedPhotos(nextPresetId, nextParams);
-        }}
-        onRevertSingle={handleRevertSinglePhotoToOriginal}
-      />
-
       <SaveImageConfirmModal
         pendingSave={pendingSaveDialog}
         onClose={() => setPendingSaveDialog(null)}

@@ -1289,7 +1289,7 @@ export function renderCrispCollageSlotCanvas(options: {
   clampedPanX: number;
   clampedPanY: number;
   rotateDeg: number;
-  polishParams: EnhanceParams;
+  polishParams?: EnhanceParams | null;
 }): HTMLCanvasElement {
   const {
     img,
@@ -1329,8 +1329,8 @@ export function renderCrispCollageSlotCanvas(options: {
   sCtx.drawImage(resampledSource, -baseDrawW / 2, -baseDrawH / 2, baseDrawW, baseDrawH);
   sCtx.restore();
 
-  // Apply output-stage pixel sharpening & natural polish directly on the rendered slot pixels
-  if (w >= 24 && h >= 24) {
+  // Only apply pixel sharpening/color polish when explicitly requested; otherwise keep 100% natural photo
+  if (polishParams && w >= 24 && h >= 24) {
     try {
       const slotImgData = sCtx.getImageData(0, 0, w, h);
       const polished = enhanceRgbaPixels(slotImgData.data, w, h, polishParams);
