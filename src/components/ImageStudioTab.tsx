@@ -16,6 +16,8 @@ import {
   RatioOption,
 } from '../data/collageData';
 import { QuizImageStudioPanel } from './QuizImageStudioPanel';
+import { MoviePosterStudioPanel } from './MoviePosterStudioPanel';
+import { NewsImageStudioPanel } from './NewsImageStudioPanel';
 import { renderCrispCollageSlotCanvas } from '../utils/imageEnhancer';
 import {
   SaveImageConfirmModal,
@@ -50,6 +52,7 @@ import {
   CheckCircle2,
   Clock,
   AlertCircle,
+  Newspaper,
   Eye,
   User,
   ZoomIn,
@@ -82,6 +85,7 @@ import {
   Star,
   Settings2,
   RotateCcw,
+  Film,
 } from 'lucide-react';
 
 interface ImageStudioTabProps {
@@ -364,8 +368,8 @@ export function ImageStudioTab({
   allPageNames = [],
   onNavigateToTab,
 }: ImageStudioTabProps) {
-  // Main view mode: Studio Ghép Ảnh vs Làm Ảnh Quiz Đố Vui vs Phân Chia Việc Làm Ảnh
-  const [activeSubTab, setActiveSubTab] = useState<'studio' | 'quiz' | 'tasks'>('studio');
+  // Main view mode: Studio Ghép Ảnh vs Vẽ Poster Phim vs Làm Ảnh Quiz Đố Vui vs Phân Chia Việc Làm Ảnh
+  const [activeSubTab, setActiveSubTab] = useState<'studio' | 'news' | 'poster' | 'quiz' | 'tasks'>('studio');
   // Bộ lọc menu quy trình khoa học trong Xưởng Ghép Ảnh: Xem tất cả 3 bước hoặc tập trung từng bước
   const [studioSectionFilter, setStudioSectionFilter] = useState<
     'all' | 'step1_pool' | 'step2_auto' | 'step3_editor'
@@ -3473,12 +3477,12 @@ export function ImageStudioTab({
     <div className="w-full space-y-4 pb-12">
       {/* 1. THANH MENU CHÍNH & QUY TRÌNH KHOA HỌC 3 BƯỚC */}
       <div className="bg-white rounded-2xl border border-slate-200/80 shadow-xs p-4 sm:p-5 space-y-3.5">
-        <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
-          <div className="flex items-center space-x-3.5">
+        <div className="flex flex-col 2xl:flex-row 2xl:items-center 2xl:justify-between gap-3">
+          <div className="flex items-center space-x-3.5 min-w-0">
             <div className="w-11 h-11 rounded-2xl bg-gradient-to-tr from-rose-500 to-pink-600 flex items-center justify-center text-white shadow-md shadow-rose-500/20 shrink-0">
               <Image className="w-5 h-5" />
             </div>
-            <div>
+            <div className="min-w-0">
               <div className="flex flex-wrap items-center gap-2">
                 <h2 className="text-base sm:text-lg font-black text-slate-900 tracking-tight">
                   Bảng 9: Xưởng Ghép Ảnh Tự Động & Chia Việc Nhân Viên
@@ -3500,7 +3504,7 @@ export function ImageStudioTab({
           </div>
 
           {/* Cụm Menu Chuyển Chế Độ Chính & Liên Kết Sang Tab Viết Bài Web */}
-          <div className="flex flex-wrap items-center gap-1.5 bg-slate-100 p-1.5 rounded-xl border border-slate-200/80 self-start lg:self-auto shrink-0">
+          <div className="flex flex-wrap items-center gap-1.5 bg-slate-100 p-1.5 rounded-xl border border-slate-200/80 self-start 2xl:self-auto shrink-0">
             <button
               type="button"
               onClick={() => setActiveSubTab('studio')}
@@ -3512,6 +3516,32 @@ export function ImageStudioTab({
             >
               <Sparkles className="w-3.5 h-3.5" />
               <span>Xưởng Ghép Ảnh Tự Động</span>
+            </button>
+            <button
+              type="button"
+              data-testid="tab-b9-news"
+              onClick={() => setActiveSubTab('news')}
+              className={`flex items-center space-x-1.5 px-3 py-1.5 rounded-lg text-xs font-black transition-all cursor-pointer whitespace-nowrap ${
+                activeSubTab === 'news'
+                  ? 'bg-red-600 text-white shadow-xs'
+                  : 'text-red-900 bg-red-50/90 hover:bg-white border border-red-200/90'
+              }`}
+            >
+              <Newspaper className="w-3.5 h-3.5" />
+              <span>Ảnh Tin Tức (3 Mẫu)</span>
+            </button>
+            <button
+              type="button"
+              data-testid="tab-b9-movie-poster"
+              onClick={() => setActiveSubTab('poster')}
+              className={`flex items-center space-x-1.5 px-3 py-1.5 rounded-lg text-xs font-black transition-all cursor-pointer whitespace-nowrap ${
+                activeSubTab === 'poster'
+                  ? 'bg-slate-900 text-white shadow-xs'
+                  : 'text-slate-800 bg-white/80 hover:bg-white border border-slate-300/90'
+              }`}
+            >
+              <Film className="w-3.5 h-3.5" />
+              <span>Vẽ Poster Phim</span>
             </button>
             <button
               type="button"
@@ -8089,6 +8119,36 @@ export function ImageStudioTab({
           </div>
           )}
         </div>
+      )}
+
+      {/* ==================================================== */}
+      {/* VIEW 1N: LÀM ẢNH TIN TỨC BREAKING NEWS (3 MẪU ĐÈN CÒI) */}
+      {/* ==================================================== */}
+      {activeSubTab === 'news' && (
+        <NewsImageStudioPanel
+          sharedPoolPhotos={uploadedPhotos}
+          defaultWatermarkText={watermarkText}
+          onAddImageToPool={(newsDataUrl, newsLabel) => {
+            setUploadedPhotos((prev) => [newsDataUrl, ...stripDefaultSamplePhotos(prev)]);
+            setExportNotice(`Đã đưa ảnh "${newsLabel}" vào Kho Ảnh B9!`);
+            setTimeout(() => setExportNotice(null), 3500);
+          }}
+        />
+      )}
+
+      {/* ==================================================== */}
+      {/* VIEW 1A: VẼ POSTER PHIM ĐIỆN ẢNH (4 PHONG CÁCH HOLLYWOOD) */}
+      {/* ==================================================== */}
+      {activeSubTab === 'poster' && (
+        <MoviePosterStudioPanel
+          sharedPoolPhotos={uploadedPhotos}
+          defaultWatermarkText={watermarkText}
+          onAddPosterToPool={(posterDataUrl, posterTitle) => {
+            setUploadedPhotos((prev) => [posterDataUrl, ...stripDefaultSamplePhotos(prev)]);
+            setExportNotice(`Đã đưa Poster "${posterTitle}" vào Kho Ảnh B9!`);
+            setTimeout(() => setExportNotice(null), 3500);
+          }}
+        />
       )}
 
       {/* ==================================================== */}

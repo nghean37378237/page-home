@@ -34,7 +34,12 @@ import { isShortVideoUrl } from './src/utils/shortVideoUrl';
 import {
   restorePhotoWithGemini,
   formatGeminiRestoreError,
+  isSafePublicImageUrl,
 } from './src/server/photoRestoreService';
+import {
+  generateMoviePosterDirection,
+  normalizePosterStyleId,
+} from './src/server/moviePosterDirectorService';
 
 function resolveServerPort(): number {
   const args = process.argv.slice(2);
@@ -144,6 +149,107 @@ async function startServer() {
       res.status(formatted.status).json({
         ok: false,
         error: formatted.message,
+      });
+    }
+  });
+
+  // API Route: AI Đạo Diễn Poster Phim (Free-tier Gemini + Tìm Ảnh Diễn Viên & Bối Cảnh Pinterest/Web)
+  app.post('/api/movie-poster-director', async (req, res) => {
+    try {
+      const body = req.body || {};
+      const movieIdea = typeof body.movieIdea === 'string' ? body.movieIdea : '';
+      const result = await generateMoviePosterDirection({
+        movieIdea,
+        styleId: normalizePosterStyleId(body.styleId),
+        language: body.language === 'vi' ? 'vi' : 'en',
+        fetchImages: body.fetchImages !== false,
+      });
+      res.json(result);
+    } catch (error: any) {
+      console.error('[/api/movie-poster-director] Error:', error);
+      const msg = error?.message || 'Không thể tạo kịch bản poster phim lúc này.';
+      const status = msg.includes('Vui lòng nhập') ? 400 : 500;
+      res.status(status).json({
+        ok: false,
+        error: msg,
+      });
+    }
+  });
+
+  // API Route: SSRF-safe Image Proxy cho Canvas Poster Phim (tránh CORS taint khi xuất ảnh 2K)
+  app.get('/api/poster-image-proxy', async (req, res) => {
+    try {
+      let currentUrl = String(req.query.url || '').trim();
+      if (!currentUrl || currentUrl.length > 2048 || !isSafePublicImageUrl(currentUrl)) {
+        res.status(400).json({ ok: false, error: 'URL ảnh không hợp lệ.' });
+        return;
+      }
+
+      let upstream: Response | null = null;
+      for (let hop = 0; hop <= 3; hop++) {
+        if (!isSafePublicImageUrl(currentUrl)) {
+          res.status(400).json({ ok: false, error: 'URL chuyển hướng không hợp lệ.' });
+          return;
+        }
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 12000);
+        try {
+          upstream = await fetch(currentUrl, {
+            method: 'GET',
+            redirect: 'manual',
+            signal: controller.signal,
+            headers: {
+              'User-Agent':
+                'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+              Accept: 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8',
+            },
+          });
+        } finally {
+          clearTimeout(timer);
+        }
+
+        if (upstream.status >= 300 && upstream.status < 400) {
+          const location = upstream.headers.get('location');
+          if (!location) break;
+          currentUrl = new URL(location, currentUrl).toString();
+          continue;
+        }
+        break;
+      }
+
+      if (!upstream || !upstream.ok) {
+        res.status(502).json({ ok: false, error: 'Không thể tải ảnh từ máy chủ nguồn.' });
+        return;
+      }
+
+      const contentType = (upstream.headers.get('content-type') || '').toLowerCase().split(';')[0].trim();
+      if (!contentType.startsWith('image/') || contentType === 'image/svg+xml') {
+        res.status(415).json({ ok: false, error: 'Tài nguyên không phải ảnh raster hợp lệ.' });
+        return;
+      }
+
+      const declaredLen = Number(upstream.headers.get('content-length') || '0');
+      const MAX_BYTES = 15 * 1024 * 1024;
+      if (Number.isFinite(declaredLen) && declaredLen > MAX_BYTES) {
+        res.status(413).json({ ok: false, error: 'Ảnh vượt quá dung lượng tối đa 15MB.' });
+        return;
+      }
+
+      const arrayBuf = await upstream.arrayBuffer();
+      if (arrayBuf.byteLength === 0 || arrayBuf.byteLength > MAX_BYTES) {
+        res.status(413).json({ ok: false, error: 'Dung lượng ảnh không hợp lệ.' });
+        return;
+      }
+
+      res.setHeader('Content-Type', contentType);
+      res.setHeader('Cache-Control', 'public, max-age=3600');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
+      res.send(Buffer.from(arrayBuf));
+    } catch (error: any) {
+      res.status(502).json({
+        ok: false,
+        error: error?.name === 'AbortError' ? 'Hết thời gian tải ảnh nguồn.' : 'Lỗi tải ảnh proxy.',
       });
     }
   });
