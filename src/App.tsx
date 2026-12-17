@@ -4323,33 +4323,54 @@ export default function App() {
     const hasRealUid = Boolean(record.uid?.trim());
     const targetGroupLower = (record.groupName || '').trim().toLowerCase();
 
+    // Kế thừa ghi chú chung nhóm của Admin nếu dòng mới chưa có trường groupSharedNote
+    const inheritedSharedNote =
+      record.groupSharedNote !== undefined
+        ? record.groupSharedNote
+        : groupRecords.find(
+            (g) =>
+              (g.groupSharedNote || '').trim() &&
+              ((record.groupId && g.groupId === record.groupId) ||
+                (targetGroupLower && (g.groupName || '').trim().toLowerCase() === targetGroupLower))
+          )?.groupSharedNote;
+
+    const recordToSave: GroupRecord =
+      inheritedSharedNote !== undefined && record.groupSharedNote === undefined
+        ? { ...record, groupSharedNote: inheritedSharedNote }
+        : record;
+
     // Nếu nhóm này đang có dòng trống (Admin tạo nhóm trước chưa điền Via) và nhân viên thêm Via thật vào, tự động thay thế dòng trống đó
     const emptyPlaceholderIds = hasRealUid
       ? groupRecords
           .filter(
             (g) =>
-              g.id !== record.id &&
+              g.id !== recordToSave.id &&
               !g.uid?.trim() &&
-              ((g.groupId && g.groupId === record.groupId) ||
+              ((g.groupId && g.groupId === recordToSave.groupId) ||
                 (g.groupName || '').trim().toLowerCase() === targetGroupLower)
           )
           .map((g) => g.id)
       : [];
 
     setGroupRecords((prev) => {
-      const removeSet = new Set([record.id, ...emptyPlaceholderIds]);
-      const next = [...prev.filter((g) => !removeSet.has(g.id)), record];
+      const removeSet = new Set([recordToSave.id, ...emptyPlaceholderIds]);
+      const next = [...prev.filter((g) => !removeSet.has(g.id)), recordToSave];
       saveLocalGroupBackup(next);
       return next;
     });
-    await setCloudGroupRecord(record);
+    await setCloudGroupRecord(recordToSave);
 
     if (emptyPlaceholderIds.length > 0) {
       batchDeleteCloudGroupRecords(emptyPlaceholderIds).catch(() => {});
     }
 
-    if (record.uid && record.note) {
-      await syncGroupNoteToVia(record.uid, record.note, record.staffName, record.viaName);
+    if (recordToSave.uid && recordToSave.note) {
+      await syncGroupNoteToVia(
+        recordToSave.uid,
+        recordToSave.note,
+        recordToSave.staffName,
+        recordToSave.viaName
+      );
     }
   };
 
@@ -4434,9 +4455,31 @@ export default function App() {
   };
 
   const handleBatchSaveGroupRecords = async (newRecords: GroupRecord[]) => {
-    const incomingIds = new Set(newRecords.map((r) => r.id));
+    const existingIds = new Set(groupRecords.map((g) => g.id));
+    const sharedNoteByGroupId = new Map<string, string>();
+    const sharedNoteByGroupName = new Map<string, string>();
+    for (const g of groupRecords) {
+      const sn = (g.groupSharedNote || '').trim();
+      if (!sn) continue;
+      if (g.groupId?.trim() && !sharedNoteByGroupId.has(g.groupId.trim().toLowerCase())) {
+        sharedNoteByGroupId.set(g.groupId.trim().toLowerCase(), sn);
+      }
+      if (g.groupName?.trim() && !sharedNoteByGroupName.has(g.groupName.trim().toLowerCase())) {
+        sharedNoteByGroupName.set(g.groupName.trim().toLowerCase(), sn);
+      }
+    }
+
+    const hydratedRecords = newRecords.map((rec) => {
+      if (existingIds.has(rec.id) || rec.groupSharedNote !== undefined) return rec;
+      const inherited =
+        (rec.groupId?.trim() && sharedNoteByGroupId.get(rec.groupId.trim().toLowerCase())) ||
+        (rec.groupName?.trim() && sharedNoteByGroupName.get(rec.groupName.trim().toLowerCase()));
+      return inherited ? { ...rec, groupSharedNote: inherited } : rec;
+    });
+
+    const incomingIds = new Set(hydratedRecords.map((r) => r.id));
     const groupsWithRealUid = new Set(
-      newRecords
+      hydratedRecords
         .filter((r) => r.uid?.trim())
         .map((r) => (r.groupName || '').trim().toLowerCase())
         .filter(Boolean)
@@ -4456,11 +4499,11 @@ export default function App() {
     setGroupRecords((prev) => {
       const removeSet = new Set([...Array.from(incomingIds), ...emptyPlaceholderIds]);
       const kept = prev.filter((r) => !removeSet.has(r.id));
-      const next = [...kept, ...newRecords];
+      const next = [...kept, ...hydratedRecords];
       saveLocalGroupBackup(next);
       return next;
     });
-    await batchSaveCloudGroupRecords(newRecords);
+    await batchSaveCloudGroupRecords(hydratedRecords);
 
     if (emptyPlaceholderIds.length > 0) {
       batchDeleteCloudGroupRecords(emptyPlaceholderIds).catch(() => {});

@@ -724,6 +724,7 @@ export interface GroupRecord {
   interactionStatus?: GroupInteractionStatus; // Ô chọn màu / ghi chú tương tác: 'Đang lên tương tác' | 'Có tương tác' | 'Tương tác ổn' | 'Tương tác vừa' | 'Không có tương tác'
   interactionDate?: string; // Cột NGÀY TT: Tự động nhảy theo ngày hiện tại (VD: '20/10') khi chọn tương tác
   note: string; // Cột F: Ghi Chú (VD: 'vhh', 'hạn chế', 'đình chỉ'...)
+  groupSharedNote?: string; // Cột Ghi Chú Chung Của Admin áp dụng cho toàn bộ nhóm (gộp ô cả nhóm)
   isHighlighted?: boolean; // Ô bôi xanh lá (dòng via chính / via duyệt theo yêu cầu hình ảnh)
   staffName: string; // TÊN NV (Quản lý phân quyền tài khoản tương tự như Page)
   createdAt?: string;

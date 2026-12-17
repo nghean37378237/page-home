@@ -138,6 +138,7 @@
         "interactionStatus": { "type": "string", "enum": ["Đang lên tương tác", "Có tương tác", "Tương tác ổn", "Tương tác vừa", "Không có tương tác"] },
         "interactionDate": { "type": "string", "maxLength": 50 },
         "note": { "type": "string", "maxLength": 500 },
+        "groupSharedNote": { "type": "string", "maxLength": 500 },
         "isHighlighted": { "type": "boolean" },
         "staffName": { "type": "string", "maxLength": 100 },
         "createdAt": { "type": "string", "maxLength": 50 },

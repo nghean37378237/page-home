@@ -31,6 +31,7 @@ import {
   Clock,
   XCircle,
   KeyRound,
+  StickyNote,
 } from 'lucide-react';
 import {
   GroupRecord,
@@ -47,6 +48,13 @@ import {
 } from '../types';
 import { exportGroupToXLSX } from '../utils/excelTemplates';
 import { parseFullVia, parseSupplementalViaInput, buildFullViaString } from '../utils/helpers';
+import {
+  MAX_GROUP_SHARED_NOTE_LENGTH,
+  resolveGroupSharedNote,
+  applyGroupSharedNoteToRecords,
+  sanitizeGroupSharedNote,
+  getGroupMatchKey,
+} from '../utils/groupSharedNoteHelper';
 
 interface GroupManagementTableProps {
   records: GroupRecord[];
@@ -226,6 +234,13 @@ export const GroupManagementTable: React.FC<GroupManagementTableProps> = ({
   const [editGroupLinkInput, setEditGroupLinkInput] = useState('');
   const [applyGroupInfoToAllRows, setApplyGroupInfoToAllRows] = useState(true);
   const [isSavingGroupInfo, setIsSavingGroupInfo] = useState(false);
+
+  // Admin: Ghi chú chung cho cả nhóm (lưu draft cục bộ, chỉ ghi Cloud khi blur/Enter/bấm Lưu)
+  const [groupSharedNoteDrafts, setGroupSharedNoteDrafts] = useState<Record<string, string>>({});
+  const [savingSharedNoteKey, setSavingSharedNoteKey] = useState<string | null>(null);
+  const [bulkGroupNoteModalOpen, setBulkGroupNoteModalOpen] = useState(false);
+  const [bulkGroupNoteInput, setBulkGroupNoteInput] = useState('');
+  const [isSavingBulkGroupNote, setIsSavingBulkGroupNote] = useState(false);
 
   // All unique groups across records for quick group selection
   const allUniqueGroups = useMemo(() => {
@@ -555,6 +570,7 @@ export const GroupManagementTable: React.FC<GroupManagementTableProps> = ({
           const rUid = (r.uid || '').toLowerCase();
           const rVia = (r.viaName || '').toLowerCase();
           const rNote = (r.note || '').toLowerCase();
+          const rSharedNote = (r.groupSharedNote || '').toLowerCase();
           const rStaff = (r.staffName || '').toLowerCase();
           const rJoin = (r.joinStatus || 'Chưa').toLowerCase();
           const rAdminRep = (r.adminJoinReport || '').toLowerCase();
@@ -569,6 +585,7 @@ export const GroupManagementTable: React.FC<GroupManagementTableProps> = ({
               rUid.includes(fullLine) ||
               rVia.includes(fullLine) ||
               rNote.includes(fullLine) ||
+              rSharedNote.includes(fullLine) ||
               rStaff.includes(fullLine) ||
               rJoin.includes(fullLine) ||
               rAdminRep.includes(fullLine) ||
@@ -691,7 +708,7 @@ export const GroupManagementTable: React.FC<GroupManagementTableProps> = ({
       }
 
       // Has note only
-      if (hasNoteOnly && !(r.note || '').trim()) {
+      if (hasNoteOnly && !(r.note || '').trim() && !(r.groupSharedNote || '').trim()) {
         return false;
       }
 
@@ -1169,6 +1186,79 @@ export const GroupManagementTable: React.FC<GroupManagementTableProps> = ({
   const handleToggleHighlight = async (r: GroupRecord) => {
     const nextVal = !r.isHighlighted;
     await onUpdateRecord(r.id, { isHighlighted: nextVal });
+  };
+
+  // Admin: Lưu Ghi Chú Chung cho toàn bộ nhóm (chỉ ghi Firestore khi có thay đổi thực tế)
+  const handleSaveGroupSharedNote = async (
+    target: { groupId?: string; groupName?: string; rowIds?: string[] },
+    rawNote: string,
+    draftKey?: string
+  ) => {
+    if (!isAdmin) return;
+    const { updatedRecords, changed, sanitizedNote } = applyGroupSharedNoteToRecords(
+      records,
+      target,
+      rawNote
+    );
+
+    if (!changed) {
+      if (draftKey) {
+        setGroupSharedNoteDrafts((prev) => {
+          if (!(draftKey in prev)) return prev;
+          const next = { ...prev };
+          delete next[draftKey];
+          return next;
+        });
+      }
+      return;
+    }
+
+    const opKey = draftKey || target.groupId || target.groupName || 'bulk-group-note';
+    setSavingSharedNoteKey(opKey);
+    try {
+      if (onAddBatchRecords) {
+        await onAddBatchRecords(updatedRecords);
+      } else {
+        for (const item of updatedRecords) {
+          await onUpdateRecord(item.id, {
+            groupSharedNote: sanitizedNote,
+            updatedAt: item.updatedAt,
+          });
+        }
+      }
+      if (draftKey) {
+        setGroupSharedNoteDrafts((prev) => {
+          const next = { ...prev };
+          delete next[draftKey];
+          return next;
+        });
+      }
+      triggerCopyFeedback(
+        `grp-shared-note-${opKey}`,
+        sanitizedNote
+          ? `📝 Admin đã lưu ghi chú chung cho nhóm${target.groupName ? ` "${target.groupName}"` : ''} (${updatedRecords.length} dòng)!`
+          : `🧹 Đã xóa ghi chú chung của nhóm${target.groupName ? ` "${target.groupName}"` : ''}!`
+      );
+    } catch (err) {
+      console.error('Lỗi lưu ghi chú chung nhóm:', err);
+      setStaffActionToast('⚠️ Không thể lưu ghi chú chung nhóm lên Cloud. Vui lòng thử lại.');
+    } finally {
+      setSavingSharedNoteKey(null);
+    }
+  };
+
+  const handleSaveBulkGroupSharedNote = async () => {
+    if (!isAdmin || selectedIds.size === 0) return;
+    setIsSavingBulkGroupNote(true);
+    try {
+      await handleSaveGroupSharedNote(
+        { rowIds: Array.from(selectedIds) },
+        bulkGroupNoteInput
+      );
+      setBulkGroupNoteModalOpen(false);
+    } finally {
+      setIsSavingBulkGroupNote(false);
+    }
   };
 
   // Delete request handlers (open safe in-app confirmation modal)
@@ -2331,6 +2421,23 @@ export const GroupManagementTable: React.FC<GroupManagementTableProps> = ({
               </select>
             </div>
 
+            {/* Admin: Ghi chú chung hàng loạt cho các nhóm đang chọn */}
+            {isAdmin && (
+              <button
+                type="button"
+                onClick={() => {
+                  const selectedRows = scopedRecords.filter((r) => selectedIds.has(r.id));
+                  setBulkGroupNoteInput(resolveGroupSharedNote(selectedRows));
+                  setBulkGroupNoteModalOpen(true);
+                }}
+                className="inline-flex items-center space-x-1.5 px-3 py-1.5 bg-amber-500 hover:bg-amber-400 text-slate-950 rounded-xl text-xs font-extrabold shadow-2xs transition-colors cursor-pointer"
+                title="Admin: Nhập hoặc sửa Ghi Chú Chung cho toàn bộ các nhóm đang chọn"
+              >
+                <StickyNote className="w-3.5 h-3.5" />
+                <span>📝 Ghi Chú Chung Nhóm</span>
+              </button>
+            )}
+
             {/* Copy selected UIDs */}
             <button
               type="button"
@@ -2755,31 +2862,55 @@ export const GroupManagementTable: React.FC<GroupManagementTableProps> = ({
                   <div className="overflow-x-auto">
                     <table className="w-full text-left text-xs border-collapse">
                       <thead>
-                        <tr className="bg-slate-50/90 text-slate-600 font-bold border-b border-slate-200 uppercase text-[11px] tracking-wider">
-                          <th className="py-2 px-3 w-10 text-center">Chọn</th>
-                          <th className="py-2 px-3 w-12 text-center">STT</th>
-                          <th className="py-2 px-3 font-mono">UID FACEBOOK (Cột B)</th>
-                          <th className="py-2 px-3">TÊN VIA (Cột C)</th>
-                          <th className="py-2 px-3 w-32" title="Cột Nhân Viên báo trạng thái tham gia nhóm: Đã Jon / Jon chờ duyệt / Chưa">
-                            NHÂN VIÊN BÁO
+                        <tr className="bg-slate-50/90 text-slate-600 font-bold border-b border-slate-200 uppercase text-[10px] tracking-wide whitespace-nowrap">
+                          <th className="py-2 px-1.5 w-8 text-center">Chọn</th>
+                          <th className="py-2 px-1.5 w-8 text-center">STT</th>
+                          <th className="py-2 px-2 font-mono">UID FACEBOOK</th>
+                          <th className="py-2 px-2">TÊN VIA</th>
+                          <th className="py-2 px-1.5" title="Cột Nhân Viên báo trạng thái tham gia nhóm: Đã Jon / Jon chờ duyệt / Chưa">
+                            NV BÁO
                           </th>
-                          <th className="py-2 px-3 w-36" title="Cột Admin báo cho nhân viên biết: Đã Duyệt / Chưa Jont / Không tìm thấy">
+                          <th className="py-2 px-1.5" title="Cột Admin báo cho nhân viên biết: Đã Duyệt / Chưa Jont / Không tìm thấy">
                             ADMIN BÁO
                           </th>
-                          <th className="py-2 px-3 w-40">TƯƠNG TÁC</th>
-                          <th className="py-2 px-2 w-20 text-center" title="Cột nhảy ngày tự động khi nhân viên chọn có tương tác / đang lên tương tác">
+                          <th className="py-2 px-1.5">TƯƠNG TÁC</th>
+                          <th className="py-2 px-1 w-14 text-center" title="Cột nhảy ngày tự động khi nhân viên chọn có tương tác / đang lên tương tác">
                             NGÀY TT
                           </th>
-                          <th className="py-2 px-3">GHI CHÚ (Cột F)</th>
-                          <th className="py-2 px-3 w-28 text-center">VIA CHÍNH</th>
-                          <th className="py-2 px-3">NHÂN VIÊN</th>
-                          <th className="py-2 px-3 w-28 text-center">THAO TÁC</th>
+                          <th className="py-2 px-1.5">GHI CHÚ</th>
+                          <th
+                            className="py-2 px-2 min-w-[168px] w-44 bg-amber-50/80 text-amber-900 border-x border-amber-200/80"
+                            title="Cột ghi chú chung của Admin áp dụng cho toàn bộ nhóm (gộp ô cho tất cả nick trong nhóm)"
+                          >
+                            <div className="flex items-center space-x-1">
+                              <StickyNote className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                              <span>GHI CHÚ CHUNG</span>
+                            </div>
+                          </th>
+                          <th className="py-2 px-1.5 text-center">VIA CHÍNH</th>
+                          <th className="py-2 px-1.5">NHÂN VIÊN</th>
+                          <th className="py-2 px-1.5 text-center">THAO TÁC</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-100">
                         {group.rows.map((row, rowIdx) => {
                           const isSelected = selectedIds.has(row.id);
                           const isHighlighted = row.isHighlighted;
+                          const groupNoteKey =
+                            getGroupMatchKey({ groupId: group.groupId, groupName: group.groupName }) ||
+                            `grp-${groupIdx}`;
+                          const savedGroupSharedNote = resolveGroupSharedNote(group.rows);
+                          const hasDraftSharedNote = Object.prototype.hasOwnProperty.call(
+                            groupSharedNoteDrafts,
+                            groupNoteKey
+                          );
+                          const currentGroupSharedNote = hasDraftSharedNote
+                            ? groupSharedNoteDrafts[groupNoteKey]
+                            : savedGroupSharedNote;
+                          const isGroupSharedNoteDirty =
+                            sanitizeGroupSharedNote(currentGroupSharedNote) !==
+                            sanitizeGroupSharedNote(savedGroupSharedNote);
+                          const isSavingThisGroupNote = savingSharedNoteKey === groupNoteKey;
 
                           return (
                             <tr
@@ -2793,7 +2924,7 @@ export const GroupManagementTable: React.FC<GroupManagementTableProps> = ({
                               }`}
                             >
                               {/* Checkbox */}
-                              <td className="py-2.5 px-3 text-center">
+                              <td className="py-2 px-1.5 text-center">
                                 <input
                                   type="checkbox"
                                   checked={isSelected}
@@ -2803,17 +2934,17 @@ export const GroupManagementTable: React.FC<GroupManagementTableProps> = ({
                               </td>
 
                               {/* STT */}
-                              <td className="py-2.5 px-3 text-center text-slate-500 font-bold">
+                              <td className="py-2 px-1.5 text-center text-slate-500 font-bold">
                                 {rowIdx + 1}
                               </td>
 
                               {/* UID Facebook */}
-                              <td className="py-2.5 px-3">
+                              <td className="py-2 px-2 whitespace-nowrap">
                                 {row.uid?.trim() ? (
-                                  <div className="flex items-center space-x-2">
+                                  <div className="flex items-center space-x-1">
                                     <span
                                       onClick={() => handleCopyText(row.uid, `uid-${row.id}`, row.uid)}
-                                      className="font-mono font-bold text-indigo-700 hover:text-indigo-900 cursor-pointer hover:underline text-xs"
+                                      className="font-mono font-bold text-indigo-700 hover:text-indigo-900 cursor-pointer hover:underline text-[11px]"
                                       title="Nhấp để copy UID"
                                     >
                                       {row.uid}
@@ -2822,7 +2953,7 @@ export const GroupManagementTable: React.FC<GroupManagementTableProps> = ({
                                     <button
                                       type="button"
                                       onClick={() => handleCopyText(row.uid, `uid-${row.id}`, row.uid)}
-                                      className={`p-1 rounded-md transition-colors cursor-pointer ${
+                                      className={`p-0.5 rounded-md transition-colors cursor-pointer ${
                                         copiedKey === `uid-${row.id}`
                                           ? 'bg-emerald-100 text-emerald-700'
                                           : 'text-slate-400 hover:text-slate-700 hover:bg-slate-100'
@@ -2830,9 +2961,9 @@ export const GroupManagementTable: React.FC<GroupManagementTableProps> = ({
                                       title="Copy UID nick"
                                     >
                                       {copiedKey === `uid-${row.id}` ? (
-                                        <Check className="w-3.5 h-3.5" />
+                                        <Check className="w-3 h-3" />
                                       ) : (
-                                        <Copy className="w-3.5 h-3.5" />
+                                        <Copy className="w-3 h-3" />
                                       )}
                                     </button>
                                   </div>
@@ -2857,19 +2988,19 @@ export const GroupManagementTable: React.FC<GroupManagementTableProps> = ({
                                       setNewViaStaffInput(row.staffName || 'keep');
                                       setApplyToWholeGroupInViaModal(false);
                                     }}
-                                    className="inline-flex items-center space-x-1 px-2.5 py-1 rounded-lg text-[11px] font-bold bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-300 border-dashed transition-colors cursor-pointer"
+                                    className="inline-flex items-center space-x-1 px-2 py-1 rounded-lg text-[11px] font-bold bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-300 border-dashed transition-colors cursor-pointer"
                                     title="Nhấp để nhân viên điền UID Via đã Jon vào nhóm này"
                                   >
                                     <Plus className="w-3 h-3 text-amber-600" />
-                                    <span>+ Bấm thêm Via Jon</span>
+                                    <span>+ Thêm Via</span>
                                   </button>
                                 )}
                               </td>
 
                               {/* Tên Via (Cột C) */}
-                              <td className="py-2.5 px-3">
+                              <td className="py-2 px-2 max-w-[130px]">
                                 {row.viaName?.trim() || row.uid?.trim() ? (
-                                  <div className="flex items-center space-x-2">
+                                  <div className="flex items-center space-x-1">
                                     <span
                                       onClick={() =>
                                         handleCopyText(
@@ -2878,8 +3009,8 @@ export const GroupManagementTable: React.FC<GroupManagementTableProps> = ({
                                           row.viaName || `Via ${row.uid.slice(-4)}`
                                         )
                                       }
-                                      className="font-bold text-slate-800 hover:text-indigo-900 cursor-pointer hover:underline text-xs"
-                                      title="Nhấp để copy Tên Via"
+                                      className="font-bold text-slate-800 hover:text-indigo-900 cursor-pointer hover:underline text-[11px] truncate"
+                                      title={`Nhấp để copy Tên Via: ${row.viaName || `Via ${row.uid.slice(-4)}`}`}
                                     >
                                       {row.viaName || `Via ${row.uid.slice(-4)}`}
                                     </span>
@@ -2893,7 +3024,7 @@ export const GroupManagementTable: React.FC<GroupManagementTableProps> = ({
                                           row.viaName || `Via ${row.uid.slice(-4)}`
                                         )
                                       }
-                                      className={`p-1 rounded-md transition-colors cursor-pointer ${
+                                      className={`p-0.5 rounded-md transition-colors cursor-pointer shrink-0 ${
                                         copiedKey === `via-${row.id}`
                                           ? 'bg-emerald-100 text-emerald-700'
                                           : 'text-slate-400 hover:text-slate-700 hover:bg-slate-100'
@@ -2901,28 +3032,28 @@ export const GroupManagementTable: React.FC<GroupManagementTableProps> = ({
                                       title="Copy Tên Via"
                                     >
                                       {copiedKey === `via-${row.id}` ? (
-                                        <Check className="w-3.5 h-3.5" />
+                                        <Check className="w-3 h-3" />
                                       ) : (
-                                        <Copy className="w-3.5 h-3.5" />
+                                        <Copy className="w-3 h-3" />
                                       )}
                                     </button>
                                   </div>
                                 ) : (
                                   <span className="text-slate-400 italic text-[11px]">
-                                    Chờ nhân viên Jon thêm Via...
+                                    Chờ Jon Via...
                                   </span>
                                 )}
                               </td>
 
                               {/* Cột Trạng Thái: Đã Jon, Jon chờ duyệt, Chưa */}
-                              <td className="py-2.5 px-3">
+                              <td className="py-2 px-1.5">
                                 <div className="relative inline-flex items-center">
                                   <select
                                     value={row.joinStatus || 'Chưa'}
                                     onChange={(e) =>
                                       handleUpdateJoinStatus(row.id, e.target.value as GroupJoinStatus)
                                     }
-                                    className={`text-[11px] font-bold rounded-lg px-2.5 py-1 border transition-all cursor-pointer focus:ring-2 focus:ring-red-500 shadow-2xs ${
+                                    className={`text-[11px] font-bold rounded-lg px-1.5 py-1 max-w-[104px] border transition-all cursor-pointer focus:ring-2 focus:ring-red-500 shadow-2xs ${
                                       row.joinStatus === 'Đã Jon'
                                         ? 'bg-emerald-50 text-emerald-800 border-emerald-300 hover:bg-emerald-100'
                                         : row.joinStatus === 'Jon chờ duyệt'
@@ -2939,7 +3070,7 @@ export const GroupManagementTable: React.FC<GroupManagementTableProps> = ({
                               </td>
 
                               {/* Cột ADMIN BÁO (Ngay sau cột Trạng Thái): Cho phép cả Nhân viên và Admin chọn Đã Duyệt, Chưa Jont, Không tìm thấy */}
-                              <td className="py-2.5 px-3">
+                              <td className="py-2 px-1.5">
                                 <div className="relative inline-flex items-center">
                                   <select
                                     value={row.adminJoinReport || ''}
@@ -2949,7 +3080,7 @@ export const GroupManagementTable: React.FC<GroupManagementTableProps> = ({
                                         e.target.value as GroupAdminJoinReport
                                       )
                                     }
-                                    className={`text-[11px] font-extrabold rounded-lg px-2.5 py-1 border transition-all cursor-pointer focus:ring-2 focus:ring-indigo-500 shadow-2xs ${
+                                    className={`text-[11px] font-extrabold rounded-lg px-1.5 py-1 max-w-[108px] border transition-all cursor-pointer focus:ring-2 focus:ring-indigo-500 shadow-2xs ${
                                       row.adminJoinReport === 'Đã Duyệt'
                                         ? 'bg-emerald-100 text-emerald-900 border-emerald-400 hover:bg-emerald-200 ring-1 ring-emerald-400/50'
                                         : row.adminJoinReport === 'Chưa Jont'
@@ -2969,14 +3100,14 @@ export const GroupManagementTable: React.FC<GroupManagementTableProps> = ({
                               </td>
 
                               {/* Cột Tương Tác: Đang lên tương tác, Có tương tác, Tương tác ổn, Tương tác vừa, Không có tương tác */}
-                              <td className="py-2.5 px-3">
+                              <td className="py-2 px-1.5">
                                 <div className="relative inline-flex items-center">
                                   <select
                                     value={row.interactionStatus || ''}
                                     onChange={(e) =>
                                       handleUpdateInteractionStatus(row.id, e.target.value as any)
                                     }
-                                    className={`text-[11px] font-bold rounded-lg px-2 py-1 border transition-all cursor-pointer focus:ring-2 focus:ring-red-500 shadow-2xs ${
+                                    className={`text-[11px] font-bold rounded-lg px-1.5 py-1 max-w-[120px] border transition-all cursor-pointer focus:ring-2 focus:ring-red-500 shadow-2xs ${
                                       row.interactionStatus === 'Đang lên tương tác'
                                         ? 'bg-sky-100 text-sky-900 border-sky-400 hover:bg-sky-200'
                                         : row.interactionStatus === 'Có tương tác' || row.interactionStatus === 'Tương tác ổn'
@@ -3000,7 +3131,7 @@ export const GroupManagementTable: React.FC<GroupManagementTableProps> = ({
                               </td>
 
                               {/* Cột NGÀY TT (Tự động nhảy ngày khi chọn có tương tác / đang lên tương tác) */}
-                              <td className="py-2.5 px-2 text-center whitespace-nowrap">
+                              <td className="py-2 px-1 text-center whitespace-nowrap">
                                 <input
                                   type="text"
                                   value={row.interactionDate || ''}
@@ -3011,7 +3142,7 @@ export const GroupManagementTable: React.FC<GroupManagementTableProps> = ({
                                     handleUpdateInteractionDate(row.id, getTodayShortDate())
                                   }
                                   placeholder="--/--"
-                                  className={`w-14 text-center rounded-lg px-1.5 py-1 text-[11px] font-black border transition-all focus:outline-hidden focus:ring-2 focus:ring-emerald-500 ${
+                                  className={`w-12 text-center rounded-lg px-1 py-1 text-[11px] font-black border transition-all focus:outline-hidden focus:ring-2 focus:ring-emerald-500 ${
                                     row.interactionDate
                                       ? 'bg-emerald-50 text-emerald-800 border-emerald-300 shadow-2xs'
                                       : 'bg-slate-50 text-slate-400 border-slate-200 hover:border-slate-300'
@@ -3021,7 +3152,7 @@ export const GroupManagementTable: React.FC<GroupManagementTableProps> = ({
                               </td>
 
                               {/* Ghi chú: dropdown tương tác nhanh Đang lên tương tác, Có tương tác, VHH, 282, 956, 956 Code mail, 956 SDT, Hạn Chế */}
-                              <td className="py-2.5 px-3">
+                              <td className="py-2 px-1.5">
                                 <div className="relative inline-flex items-center">
                                   {(() => {
                                     const effNote = getEffectiveNote(row);
@@ -3029,7 +3160,7 @@ export const GroupManagementTable: React.FC<GroupManagementTableProps> = ({
                                       <select
                                         value={effNote}
                                         onChange={(e) => handleQuickUpdateNote(row.id, e.target.value)}
-                                        className={`text-[11px] font-bold rounded-lg px-2 py-1 border transition-all cursor-pointer focus:ring-2 focus:ring-red-500 shadow-2xs ${
+                                        className={`text-[11px] font-bold rounded-lg px-1.5 py-1 max-w-[108px] border transition-all cursor-pointer focus:ring-2 focus:ring-red-500 shadow-2xs ${
                                           effNote === 'Đang lên tương tác'
                                             ? 'bg-sky-100 text-sky-900 border-sky-400 hover:bg-sky-200'
                                             : effNote === 'Có tương tác'
@@ -3069,12 +3200,142 @@ export const GroupManagementTable: React.FC<GroupManagementTableProps> = ({
                                 </div>
                               </td>
 
+                              {/* Cột GHI CHÚ CHUNG NHÓM (Gộp 1 ô duy nhất cho cả nhóm - Admin ghi chú chung) */}
+                              {rowIdx === 0 && (
+                                <td
+                                  rowSpan={group.rows.length}
+                                  className={`py-2 px-2 align-top border-x border-amber-200/70 transition-colors ${
+                                    savedGroupSharedNote
+                                      ? 'bg-amber-50/75'
+                                      : 'bg-amber-50/25'
+                                  }`}
+                                >
+                                  {isAdmin ? (
+                                    <div className="flex flex-col h-full gap-1 min-w-[160px]">
+                                      <textarea
+                                        data-testid="group-shared-note-input"
+                                        aria-label={`Ghi chú chung nhóm ${group.groupName}`}
+                                        value={currentGroupSharedNote}
+                                        maxLength={MAX_GROUP_SHARED_NOTE_LENGTH}
+                                        rows={Math.min(7, Math.max(2, group.rows.length * 2 - 1))}
+                                        onChange={(e) =>
+                                          setGroupSharedNoteDrafts((prev) => ({
+                                            ...prev,
+                                            [groupNoteKey]: e.target.value,
+                                          }))
+                                        }
+                                        onBlur={() => {
+                                          if (isGroupSharedNoteDirty) {
+                                            handleSaveGroupSharedNote(
+                                              {
+                                                groupId: group.groupId,
+                                                groupName: group.groupName,
+                                                rowIds: group.rows.map((r) => r.id),
+                                              },
+                                              currentGroupSharedNote,
+                                              groupNoteKey
+                                            );
+                                          }
+                                        }}
+                                        onKeyDown={(e) => {
+                                          if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+                                            e.preventDefault();
+                                            handleSaveGroupSharedNote(
+                                              {
+                                                groupId: group.groupId,
+                                                groupName: group.groupName,
+                                                rowIds: group.rows.map((r) => r.id),
+                                              },
+                                              currentGroupSharedNote,
+                                              groupNoteKey
+                                            );
+                                          }
+                                        }}
+                                        placeholder="Admin ghi chú chung cho cả nhóm..."
+                                        className={`w-full rounded-lg px-2 py-1.5 text-[11px] leading-snug font-semibold resize-y border transition-all focus:outline-hidden focus:ring-2 focus:ring-amber-500 ${
+                                          currentGroupSharedNote.trim()
+                                            ? 'bg-white text-amber-950 border-amber-300 shadow-2xs'
+                                            : 'bg-white/85 text-slate-700 border-slate-200 border-dashed hover:border-amber-300'
+                                        }`}
+                                      />
+                                      <div className="flex items-center justify-between gap-1 text-[10px]">
+                                        <span className="text-amber-800/80 font-bold">
+                                          {isSavingThisGroupNote
+                                            ? 'Đang lưu...'
+                                            : `Chung ${group.rows.length} nick`}
+                                        </span>
+                                        <div className="flex items-center space-x-1">
+                                          {isGroupSharedNoteDirty && (
+                                            <button
+                                              type="button"
+                                              disabled={isSavingThisGroupNote}
+                                              onMouseDown={(e) => e.preventDefault()}
+                                              onClick={() =>
+                                                handleSaveGroupSharedNote(
+                                                  {
+                                                    groupId: group.groupId,
+                                                    groupName: group.groupName,
+                                                    rowIds: group.rows.map((r) => r.id),
+                                                  },
+                                                  currentGroupSharedNote,
+                                                  groupNoteKey
+                                                )
+                                              }
+                                              className="px-2 py-0.5 rounded-md bg-amber-600 hover:bg-amber-700 text-white font-bold shadow-2xs transition-colors cursor-pointer disabled:opacity-50"
+                                              title="Lưu ghi chú chung cho cả nhóm (hoặc Ctrl+Enter)"
+                                            >
+                                              Lưu
+                                            </button>
+                                          )}
+                                          {savedGroupSharedNote && !isGroupSharedNoteDirty && (
+                                            <button
+                                              type="button"
+                                              disabled={isSavingThisGroupNote}
+                                              onClick={() =>
+                                                handleSaveGroupSharedNote(
+                                                  {
+                                                    groupId: group.groupId,
+                                                    groupName: group.groupName,
+                                                    rowIds: group.rows.map((r) => r.id),
+                                                  },
+                                                  '',
+                                                  groupNoteKey
+                                                )
+                                              }
+                                              className="px-1.5 py-0.5 rounded-md text-slate-400 hover:text-rose-600 hover:bg-rose-50 font-bold transition-colors cursor-pointer"
+                                              title="Xóa ghi chú chung của nhóm này"
+                                            >
+                                              Xóa
+                                            </button>
+                                          )}
+                                        </div>
+                                      </div>
+                                    </div>
+                                  ) : savedGroupSharedNote ? (
+                                    <div
+                                      data-testid="group-shared-note-readonly"
+                                      className="rounded-lg bg-amber-100/70 border border-amber-300/80 px-2 py-1.5 text-[11px] leading-relaxed text-amber-950 font-semibold whitespace-pre-wrap break-words shadow-2xs"
+                                    >
+                                      <div className="flex items-center space-x-1 text-[10px] font-extrabold text-amber-800 uppercase mb-0.5">
+                                        <StickyNote className="w-3 h-3 text-amber-600 shrink-0" />
+                                        <span>Admin ghi chú</span>
+                                      </div>
+                                      <div>{savedGroupSharedNote}</div>
+                                    </div>
+                                  ) : (
+                                    <div className="text-center text-[11px] text-slate-400 italic py-2">
+                                      —
+                                    </div>
+                                  )}
+                                </td>
+                              )}
+
                               {/* Via Chính (Bôi xanh lá) */}
-                              <td className="py-2.5 px-3 text-center">
+                              <td className="py-2 px-1.5 text-center whitespace-nowrap">
                                 <button
                                   type="button"
                                   onClick={() => handleToggleHighlight(row)}
-                                  className={`inline-flex items-center space-x-1 px-2.5 py-1 rounded-lg text-[11px] font-bold transition-all cursor-pointer ${
+                                  className={`inline-flex items-center space-x-1 px-2 py-1 rounded-lg text-[11px] font-bold transition-all cursor-pointer ${
                                     isHighlighted
                                       ? 'bg-emerald-200/90 text-emerald-900 border border-emerald-400 shadow-2xs'
                                       : 'bg-slate-100 text-slate-500 hover:bg-slate-200 border border-slate-200'
@@ -3087,13 +3348,13 @@ export const GroupManagementTable: React.FC<GroupManagementTableProps> = ({
                                       <span>Via Chính</span>
                                     </>
                                   ) : (
-                                    <span>Bình thường</span>
+                                    <span>Thường</span>
                                   )}
                                 </button>
                               </td>
 
                               {/* Nhân viên - Interactive Click to Change (Admin only) */}
-                              <td className="py-2.5 px-3">
+                              <td className="py-2 px-1.5 whitespace-nowrap">
                                 {isAdmin ? (
                                   <button
                                     type="button"
@@ -3108,24 +3369,24 @@ export const GroupManagementTable: React.FC<GroupManagementTableProps> = ({
                                       });
                                       setTargetStaffInput(row.staffName || currentUser.name || '');
                                     }}
-                                    className="inline-flex items-center space-x-1 px-2.5 py-1 rounded-lg text-xs font-bold bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 hover:border-blue-300 transition-all cursor-pointer group"
-                                    title="Nhấp để chọn / đổi nhân viên cho dòng này"
+                                    className="inline-flex items-center space-x-1 px-2 py-1 rounded-lg text-[11px] font-bold bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 hover:border-blue-300 transition-all cursor-pointer group max-w-[138px]"
+                                    title={`Nhấp để chọn / đổi nhân viên: ${row.staffName || 'Chưa gán'}`}
                                   >
-                                    <UserCheck className="w-3.5 h-3.5 text-blue-500 group-hover:scale-110 transition-transform" />
-                                    <span>{row.staffName || 'Chưa gán'}</span>
-                                    <ChevronDown className="w-3 h-3 text-blue-400 opacity-60 group-hover:opacity-100" />
+                                    <UserCheck className="w-3 h-3 text-blue-500 shrink-0 group-hover:scale-110 transition-transform" />
+                                    <span className="truncate">{row.staffName || 'Chưa gán'}</span>
+                                    <ChevronDown className="w-3 h-3 text-blue-400 shrink-0 opacity-60 group-hover:opacity-100" />
                                   </button>
                                 ) : (
-                                  <span className="inline-flex items-center space-x-1 px-2.5 py-1 rounded-lg text-xs font-bold bg-blue-50 text-blue-700 border border-blue-200">
-                                    <UserCheck className="w-3.5 h-3.5 text-blue-500" />
-                                    <span>{row.staffName || currentUser.name}</span>
+                                  <span className="inline-flex items-center space-x-1 px-2 py-1 rounded-lg text-[11px] font-bold bg-blue-50 text-blue-700 border border-blue-200 max-w-[138px]">
+                                    <UserCheck className="w-3 h-3 text-blue-500 shrink-0" />
+                                    <span className="truncate">{row.staffName || currentUser.name}</span>
                                   </span>
                                 )}
                               </td>
 
                               {/* Thao tác */}
-                              <td className="py-2.5 px-3 text-center">
-                                <div className="flex items-center justify-center space-x-1">
+                              <td className="py-2 px-1.5 text-center whitespace-nowrap">
+                                <div className="flex items-center justify-center space-x-0.5">
                                   {/* Update Via button */}
                                   <button
                                     type="button"
@@ -3228,6 +3489,12 @@ export const GroupManagementTable: React.FC<GroupManagementTableProps> = ({
                   <th className="py-3 px-3">GROUP LINK (Cột D)</th>
                   <th className="py-3 px-3">NHÓM (Cột E)</th>
                   <th className="py-3 px-3">GHI CHÚ (Cột F)</th>
+                  <th
+                    className="py-3 px-3 min-w-[200px] bg-amber-50/80 text-amber-900 border-x border-amber-200/80"
+                    title="Ghi chú chung của Admin áp dụng cho toàn bộ nhóm"
+                  >
+                    GHI CHÚ CHUNG NHÓM
+                  </th>
                   <th className="py-3 px-3 w-28 text-center">VIA CHÍNH</th>
                   <th className="py-3 px-3">NHÂN VIÊN</th>
                   <th className="py-3 px-3 w-24 text-center">THAO TÁC</th>
@@ -3593,6 +3860,69 @@ export const GroupManagementTable: React.FC<GroupManagementTableProps> = ({
                             );
                           })()}
                         </div>
+                      </td>
+
+                      {/* Ghi chú chung nhóm (Admin) trong Flat View */}
+                      <td className="py-2 px-2.5 bg-amber-50/40 border-x border-amber-200/60 min-w-[190px]">
+                        {(() => {
+                          const flatGroupKey = getGroupMatchKey(r) || r.id;
+                          const flatSavedNote = (r.groupSharedNote || '').trim();
+                          const flatDraftVal = Object.prototype.hasOwnProperty.call(
+                            groupSharedNoteDrafts,
+                            flatGroupKey
+                          )
+                            ? groupSharedNoteDrafts[flatGroupKey]
+                            : flatSavedNote;
+                          const isFlatDirty =
+                            sanitizeGroupSharedNote(flatDraftVal) !==
+                            sanitizeGroupSharedNote(flatSavedNote);
+
+                          if (!isAdmin) {
+                            return flatSavedNote ? (
+                              <div className="text-[11px] font-semibold text-amber-950 bg-amber-100/70 border border-amber-200 rounded-lg px-2 py-1 whitespace-pre-wrap break-words">
+                                {flatSavedNote}
+                              </div>
+                            ) : (
+                              <span className="text-slate-400 text-[11px]">—</span>
+                            );
+                          }
+
+                          return (
+                            <input
+                              type="text"
+                              aria-label={`Ghi chú chung nhóm ${r.groupName}`}
+                              value={flatDraftVal}
+                              maxLength={MAX_GROUP_SHARED_NOTE_LENGTH}
+                              onChange={(e) =>
+                                setGroupSharedNoteDrafts((prev) => ({
+                                  ...prev,
+                                  [flatGroupKey]: e.target.value,
+                                }))
+                              }
+                              onBlur={() => {
+                                if (isFlatDirty) {
+                                  handleSaveGroupSharedNote(
+                                    { groupId: r.groupId, groupName: r.groupName, rowIds: [r.id] },
+                                    flatDraftVal,
+                                    flatGroupKey
+                                  );
+                                }
+                              }}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter') {
+                                  e.preventDefault();
+                                  (e.currentTarget as HTMLInputElement).blur();
+                                }
+                              }}
+                              placeholder="Ghi chú chung cả nhóm..."
+                              className={`w-full rounded-lg px-2 py-1 text-[11px] font-semibold border transition-all focus:outline-hidden focus:ring-2 focus:ring-amber-500 ${
+                                flatDraftVal.trim()
+                                  ? 'bg-white text-amber-950 border-amber-300'
+                                  : 'bg-white/80 text-slate-600 border-slate-200 border-dashed hover:border-amber-300'
+                              }`}
+                            />
+                          );
+                        })()}
                       </td>
 
                       <td className="py-2.5 px-3 text-center">
@@ -4661,6 +4991,96 @@ export const GroupManagementTable: React.FC<GroupManagementTableProps> = ({
                   <>
                     <Check className="w-4 h-4" />
                     <span>Lưu Tên & Link Nhóm Mới</span>
+                  </>
+                )}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal Admin: Ghi Chú Chung Cho Các Nhóm Đã Chọn */}
+      {bulkGroupNoteModalOpen && isAdmin && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/55 backdrop-blur-xs p-4"
+          onClick={() => !isSavingBulkGroupNote && setBulkGroupNoteModalOpen(false)}
+        >
+          <div
+            className="bg-white rounded-2xl shadow-2xl border border-amber-200 w-full max-w-lg overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="bg-gradient-to-r from-amber-500 to-orange-500 px-5 py-3.5 flex items-center justify-between text-white">
+              <div className="flex items-center space-x-2">
+                <StickyNote className="w-5 h-5" />
+                <div>
+                  <h3 className="text-sm font-extrabold">
+                    Admin: Ghi Chú Chung Cho Nhóm Đã Chọn
+                  </h3>
+                  <p className="text-[11px] text-amber-50">
+                    Tự động đồng bộ ghi chú chung cho toàn bộ các nick trong nhóm đang chọn ({selectedIds.size} dòng)
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={isSavingBulkGroupNote}
+                onClick={() => setBulkGroupNoteModalOpen(false)}
+                className="p-1 rounded-lg hover:bg-white/20 transition-colors cursor-pointer"
+                aria-label="Đóng hộp thoại ghi chú chung nhóm"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-3">
+              <div>
+                <div className="flex items-center justify-between mb-1.5">
+                  <label className="text-xs font-bold text-slate-700">
+                    Nội dung ghi chú chung của Admin (Áp dụng cả nhóm)
+                  </label>
+                  <span className="text-[11px] font-semibold text-slate-400">
+                    {bulkGroupNoteInput.length}/{MAX_GROUP_SHARED_NOTE_LENGTH}
+                  </span>
+                </div>
+                <textarea
+                  value={bulkGroupNoteInput}
+                  onChange={(e) => setBulkGroupNoteInput(e.target.value)}
+                  maxLength={MAX_GROUP_SHARED_NOTE_LENGTH}
+                  rows={4}
+                  autoFocus
+                  placeholder="VD: Nhóm ưu tiên đẩy bài buổi tối, không đăng link ngoài, đổi via chính trước thứ 6..."
+                  className="w-full px-3 py-2.5 text-xs font-semibold text-amber-950 border border-amber-300 rounded-xl focus:outline-hidden focus:ring-2 focus:ring-amber-500 bg-amber-50/30"
+                />
+                <p className="text-[11px] text-slate-500 mt-1">
+                  Để trống rồi bấm Lưu nếu muốn xóa ghi chú chung của các nhóm đang chọn.
+                </p>
+              </div>
+            </div>
+
+            <div className="bg-slate-50 px-5 py-3.5 border-t border-slate-200 flex items-center justify-end space-x-2.5">
+              <button
+                type="button"
+                disabled={isSavingBulkGroupNote}
+                onClick={() => setBulkGroupNoteModalOpen(false)}
+                className="px-4 py-2 text-xs font-bold text-slate-600 hover:text-slate-800 hover:bg-slate-200/60 rounded-xl transition-colors cursor-pointer disabled:opacity-50"
+              >
+                Hủy Bỏ
+              </button>
+              <button
+                type="button"
+                disabled={isSavingBulkGroupNote}
+                onClick={handleSaveBulkGroupSharedNote}
+                className="inline-flex items-center space-x-1.5 px-5 py-2 text-xs font-extrabold text-white bg-gradient-to-r from-amber-600 to-orange-600 hover:from-amber-700 hover:to-orange-700 rounded-xl shadow-xs transition-all cursor-pointer disabled:opacity-50"
+              >
+                {isSavingBulkGroupNote ? (
+                  <>
+                    <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                    <span>Đang Lưu...</span>
+                  </>
+                ) : (
+                  <>
+                    <Check className="w-4 h-4" />
+                    <span>Lưu Ghi Chú Chung</span>
                   </>
                 )}
               </button>

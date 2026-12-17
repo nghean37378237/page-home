@@ -151,6 +151,7 @@ service cloud.firestore {
              (!('viaName' in data) || (data.viaName is string && data.viaName.size() <= 100)) &&
              (!('staffName' in data) || (data.staffName is string && data.staffName.size() <= 100)) &&
              (!('note' in data) || (data.note is string && data.note.size() <= 500)) &&
+             (!('groupSharedNote' in data) || (data.groupSharedNote is string && data.groupSharedNote.size() <= 500)) &&
              (!('joinStatus' in data) || (data.joinStatus is string && data.joinStatus.size() <= 50)) &&
              (!('adminJoinReport' in data) || (data.adminJoinReport is string && data.adminJoinReport.size() <= 50)) &&
              (!('interactionStatus' in data) || (data.interactionStatus is string && data.interactionStatus.size() <= 50)) &&
