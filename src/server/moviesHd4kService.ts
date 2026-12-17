@@ -3,7 +3,7 @@ import { promisify } from 'node:util';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { GoogleGenAI, Type } from '@google/genai';
+import { GoogleGenAI } from '@google/genai';
 import {
   scrapeWebArticleForSeoRewrite,
   searchExternalRelatedImages,
@@ -37,9 +37,12 @@ import { splitStoryIntoAiryParagraphs } from '../utils/storyParagraphFormatter';
 import {
   sanitizeStoryTitle,
   isGenericOrWeakStoryTitle,
+  isBoilerplateStoryText,
   deriveFallbackStoryTitle,
   deriveFallbackStorySummary,
   buildFullStoryDigestForSummary,
+  normalizeAndDeduplicateChapterHeadings,
+  buildDistinctChapterWpTitle,
 } from '../utils/storyTitleHelper';
 
 const execFileAsync = promisify(execFile);
@@ -50,8 +53,8 @@ const DEFAULT_MOVIES_LOGIN_URL =
 const DEFAULT_MOVIES_USER = process.env.MOVIESHD4K_USERNAME || 'admin';
 const DEFAULT_MOVIES_PASS = process.env.MOVIESHD4K_PASSWORD || 'Biencualo8282$$';
 
-const STORY_AI_MODEL = 'gemini-4-hydrogen'; // Primary Free-tier Gemini model
-const STORY_AI_BACKUP_MODEL = 'gemini-2.5-flash'; // Automatic fallback if primary hits transient error/quota
+const STORY_AI_MODEL = 'gemini-4-hydrogen'; // Primary Free-tier Gemini Interactions API model
+const STORY_AI_BACKUP_MODEL = 'gemini-3.5-flash-lite'; // Free-tier backup model if primary hits transient error
 
 interface MoviesWpAuthSession {
   cookieHeader: string;
@@ -126,6 +129,95 @@ function createFreeGeminiClient(): GoogleGenAI | null {
       },
     },
   });
+}
+
+function classifyGeminiApiError(err: any): Error & { statusCode?: number } {
+  const status = Number(err?.status || err?.statusCode || err?.code || 0);
+  const rawMsg = String(err?.message || err || '');
+  const lower = rawMsg.toLowerCase();
+
+  if (status === 402 || lower.includes('prepayment credits are depleted') || lower.includes('billing')) {
+    return createHttpError(
+      'Tài khoản Gemini API hiện đã hết hạn mức/tín dụng (lỗi 402). Vui lòng kiểm tra hoặc cập nhật GEMINI_API_KEY trong phần Settings > Secrets rồi thử lại — hệ thống sẽ không tự sinh văn mẫu lặp lại.',
+      402
+    );
+  }
+  if (
+    status === 403 ||
+    lower.includes('permission_denied') ||
+    lower.includes('api_key_invalid') ||
+    lower.includes('invalid api key')
+  ) {
+    return createHttpError(
+      'GEMINI_API_KEY không hợp lệ hoặc không có quyền truy cập (lỗi 403). Vui lòng kiểm tra lại API key trong Settings > Secrets.',
+      403
+    );
+  }
+  if (status === 429 || lower.includes('resource_exhausted') || lower.includes('quota') || lower.includes('rate limit')) {
+    return createHttpError(
+      'Gemini API đang chạm giới hạn lượt gọi tạm thời (lỗi 429). Vui lòng chờ vài giây rồi thử lại.',
+      429
+    );
+  }
+  return createHttpError(
+    `Không thể kết nối Gemini AI (${rawMsg.slice(0, 140) || 'Lỗi không xác định'}). Vui lòng thử lại.`,
+    502
+  );
+}
+
+function isFatalGeminiBillingOrAuthError(err: any): boolean {
+  const status = Number(err?.status || err?.statusCode || err?.code || 0);
+  const lower = String(err?.message || err || '').toLowerCase();
+  return (
+    status === 402 ||
+    status === 403 ||
+    lower.includes('prepayment credits are depleted') ||
+    lower.includes('api_key_invalid') ||
+    lower.includes('permission_denied')
+  );
+}
+
+async function runGeminiJsonInteraction(
+  ai: GoogleGenAI,
+  params: {
+    input: string | any[];
+    systemInstruction: string;
+    schema: Record<string, any>;
+    models?: string[];
+  }
+): Promise<{ text: string; model: string }> {
+  const modelsToTry = params.models && params.models.length > 0
+    ? params.models
+    : [STORY_AI_MODEL, STORY_AI_BACKUP_MODEL];
+  let lastError: any = null;
+
+  for (const modelName of modelsToTry) {
+    try {
+      const interaction: any = await ai.interactions.create({
+        model: modelName,
+        input: params.input as any,
+        system_instruction: params.systemInstruction,
+        response_format: {
+          type: 'text',
+          mime_type: 'application/json',
+          schema: params.schema,
+        } as any,
+        store: false,
+      });
+      const outText = String(interaction?.output_text || '').trim();
+      if (outText) {
+        return { text: outText, model: modelName };
+      }
+      lastError = new Error(`Gemini (${modelName}) trả về nội dung trống.`);
+    } catch (err: any) {
+      lastError = err;
+      if (isFatalGeminiBillingOrAuthError(err)) {
+        throw err;
+      }
+    }
+  }
+
+  throw lastError || new Error('Gemini không phản hồi.');
 }
 
 async function attemptWpCookieLogin(
@@ -704,6 +796,8 @@ export interface YouTubeVideoContext extends ParsedYouTubeVideo {
   pickedFrameUrl: string;
   videoFrames: VideoFrameCandidate[];
   oEmbedAvailable: boolean;
+  isUnavailable?: boolean;
+  unavailableReason?: string;
 }
 
 async function fetchWithTimeout(url: string, init: RequestInit, timeoutMs: number): Promise<Response> {
@@ -911,6 +1005,9 @@ export async function fetchYouTubeVideoContext(rawUrl: string): Promise<YouTubeV
     } catch {}
   }
 
+  let isUnavailable = false;
+  let unavailableReason = '';
+
   if (watchRes && watchRes.ok) {
     try {
       const html = await watchRes.text();
@@ -918,6 +1015,10 @@ export async function fetchYouTubeVideoContext(rawUrl: string): Promise<YouTubeV
       if (!title && extracted.title) title = extracted.title;
       if (!authorName && extracted.authorName) authorName = extracted.authorName;
       if (extracted.description) description = extracted.description;
+      if (extracted.isUnavailable) {
+        isUnavailable = true;
+        unavailableReason = extracted.unavailableReason || 'This video is unavailable';
+      }
     } catch {}
   }
 
@@ -954,6 +1055,7 @@ export async function fetchYouTubeVideoContext(rawUrl: string): Promise<YouTubeV
     pickedFrameUrl,
     videoFrames,
     oEmbedAvailable,
+    ...(isUnavailable ? { isUnavailable: true, unavailableReason } : {}),
   };
 }
 
@@ -983,6 +1085,8 @@ export interface ShortVideoContext {
   videoDownloadUrl?: string;
   downloadedMp4?: DownloadedMp4Asset;
   oEmbedAvailable: boolean;
+  isUnavailable?: boolean;
+  unavailableReason?: string;
 }
 
 const MAX_TIKTOK_VIDEO_BYTES = 18 * 1024 * 1024; // 18 MB ceiling for safe inline multimodal transfer
@@ -1274,6 +1378,7 @@ export async function fetchShortVideoContext(
     pickedFrameUrl: yt.pickedFrameUrl,
     videoFrames: yt.videoFrames,
     oEmbedAvailable: yt.oEmbedAvailable,
+    ...(yt.isUnavailable ? { isUnavailable: true, unavailableReason: yt.unavailableReason } : {}),
   };
 }
 
@@ -1290,6 +1395,7 @@ export interface StoryGenerateParams {
   batchStartChapter?: number;
   batchEndChapter?: number;
   previousStoryContext?: string;
+  existingChapterHeadings?: string[];
   sharedCoverImageUrl?: string;
   existingSlug?: string;
   language?: 'en' | 'vi';
@@ -1637,10 +1743,18 @@ export async function generateStoryArticleWithAi(params: StoryGenerateParams): P
       shortVideoContext = await fetchShortVideoContext(parsedShortVideo.canonicalUrl, {
         extractFrames: true,
       });
+      if (shortVideoContext.isUnavailable && !params.topic.trim() && !sourceText) {
+        throw createHttpError(
+          `Video ${parsedShortVideo.platform === 'tiktok' ? 'TikTok' : 'YouTube'} này hiện không khả dụng (${
+            shortVideoContext.unavailableReason || 'video đã bị xóa, để riêng tư hoặc giới hạn'
+          }). Vui lòng dán link video công khai khác hoặc nhập tóm tắt cốt truyện vào ô Ghi chú.`,
+          422
+        );
+      }
       if (shortVideoContext.title && !sourceTitle) {
         sourceTitle = shortVideoContext.title;
       }
-      if (shortVideoContext.description && !sourceText) {
+      if (shortVideoContext.description && !sourceText && !isBoilerplateStoryText(shortVideoContext.description)) {
         sourceText = shortVideoContext.description;
       }
       if (!params.sharedCoverImageUrl && candidateImages.length === 0) {
@@ -1753,6 +1867,10 @@ export async function generateStoryArticleWithAi(params: StoryGenerateParams): P
   const platformLabelEn =
     parsedShortVideo?.platform === 'tiktok' ? 'TikTok' : 'YouTube Shorts';
 
+  const priorHeadingsList = Array.isArray(params.existingChapterHeadings)
+    ? params.existingChapterHeadings.map((h) => String(h || '').trim()).filter(Boolean)
+    : [];
+
   const ai = createFreeGeminiClient();
   const promptInputText = [
     isShortVideoMode && parsedShortVideo
@@ -1760,7 +1878,9 @@ export async function generateStoryArticleWithAi(params: StoryGenerateParams): P
       : '',
     shortVideoContext?.title ? `${platformLabelEn} Video Title / Caption:\n${shortVideoContext.title}` : '',
     shortVideoContext?.authorName ? `${platformLabelEn} Creator / Channel:\n${shortVideoContext.authorName}` : '',
-    shortVideoContext?.description && shortVideoContext.description !== shortVideoContext.title
+    shortVideoContext?.description &&
+    shortVideoContext.description !== shortVideoContext.title &&
+    !isBoilerplateStoryText(shortVideoContext.description)
       ? `${platformLabelEn} Video Description:\n${shortVideoContext.description.slice(0, 2500)}`
       : '',
     params.videoPlotSummary
@@ -1768,12 +1888,17 @@ export async function generateStoryArticleWithAi(params: StoryGenerateParams): P
       : '',
     params.topic ? `User Premise / Additional Direction:\n${params.topic.trim()}` : '',
     !shortVideoContext?.title && sourceTitle && isContinuationBatch
-      ? `Locked Series Title (keep this exact title for continuation chapters):\n${sourceTitle}`
+      ? `Locked Overall Series Title (keep this overall title; NEVER copy it as any chapter heading):\n${sourceTitle}`
       : '',
     !isContinuationBatch && params.avoidTitle?.trim()
       ? `Previous Story Title (DO NOT reuse or repeat this title — invent a completely new title for THIS story):\n${params.avoidTitle.trim()}`
       : '',
-    !shortVideoContext?.description && sourceText ? `Reference Facts / Story Material:\n${sourceText.slice(0, 10000)}` : '',
+    priorHeadingsList.length > 0
+      ? `Already Used Chapter Headings (STRICTLY FORBIDDEN to repeat or copy Chapter 1's title or any heading below — give every new chapter its OWN distinct scene title):\n${priorHeadingsList.join('\n')}`
+      : '',
+    !shortVideoContext?.description && sourceText && !isBoilerplateStoryText(sourceText)
+      ? `Reference Facts / Story Material:\n${sourceText.slice(0, 10000)}`
+      : '',
     params.previousStoryContext
       ? `Previous Chapters Continuity (Continue DIRECTLY from this plot point, do NOT repeat events already told):\n${params.previousStoryContext.slice(0, 4000)}`
       : '',
@@ -1808,25 +1933,26 @@ Nhiệm vụ hiện tại: Sáng tác ĐÚNG ${batchTotal} chương (từ Chươ
 3. ĐỘ DÀI & NHỊP XUỐNG DÒNG KIỂU TRUYỆN WEB-NOVEL: MỖI CHƯƠNG dài TẦM 500 TỪ (460–580 từ MỖI CHƯƠNG) và PHẢI chia thành 24–38 đoạn siêu thoáng trong mảng "paragraphs".
 4. QUY TẮC XUỐNG DÒNG TỰ ĐỘNG (BẮT BUỘC):
    - MỖI câu thoại trong ngoặc kép ("...") PHẢI là 1 phần tử riêng biệt trong "paragraphs" (chỉ giữ nhãn người nói ngay sát câu thoại như: "Anh biết rồi," cô thì thầm.). Tuyệt đối KHÔNG gộp lời thoại chung với đoạn miêu tả trước hoặc sau nó.
-   - MỖI hành động ngắn, ánh mắt, khoảng lặng, cú sốc hoặc câu nhấn mạnh cảm xúc PHẢI đứng riêng thành 1 đoạn ngắn 1 câu (3–12 từ, ví dụ: "Cô dừng lại.", "Bức ảnh của cha cô.", "Ánh mắt anh lạnh băng.").
+   - MỖI hành động ngắn, ánh mắt, khoảng lặng, cú sốc hoặc câu nhấn mạnh cảm xúc PHẢI đứng riêng thành 1 đoạn ngắn 1 câu (3–12 từ).
    - Các đoạn miêu tả tối đa 1–2 câu ngắn (10–28 từ, 1–3 dòng), tuyệt đối KHÔNG viết khối văn dày 4–6 dòng.
-5. TIÊU ĐỀ RIÊNG ĐỘC NHẤT CHO CÂU CHUYỆN (BẮT BUỘC): Trường "title" PHẢI là 1 tiêu đề truyện hoàn chỉnh, lôi cuốn, gợi tò mò, gắn chặt với đúng nhân vật, biến cố và cú twist CỦA RIÊNG câu chuyện này (gọn súc tích 8–16 từ, dưới 105 ký tự, không emoji, không #hashtag, kết thúc trọn vẹn ý nghĩa). TUYỆT ĐỐI KHÔNG dùng tiêu đề chung chung như "Câu chuyện đặc biệt hôm nay" hay lặp lại tiêu đề của truyện khác.
-6. Số thứ tự chapterNumber trong JSON phải đánh đúng từ ${batchStart} đến ${batchEnd}.
-7. Phong cách: ${styleGuide}. Góc nhìn: ${povInstruction}.${shortVideoFidelityInstruction}`
+5. TIÊU ĐỀ TỔNG TRUYỆN RIÊNG BIỆT (BẮT BUỘC): Trường "title" PHẢI là 1 tiêu đề TỔNG TRUYỆN hoàn chỉnh, lôi cuốn, gắn chặt với đúng nhân vật, biến cố và cú twist CỦA RIÊNG câu chuyện này (8–16 từ, dưới 105 ký tự, không emoji, không #hashtag, không bắt đầu bằng "Chương 1"). TUYỆT ĐỐI KHÔNG dùng tiêu đề chung chung hay lấy tên Chương 1 làm tiêu đề tổng truyện.
+6. TIÊU ĐỀ TỪNG CHƯƠNG ĐỘC LẬP & KHÔNG TRÙNG NHAU (BẮT BUỘC): Mỗi chương trong "chapters" PHẢI có trường "heading" ĐỘC NHẤT theo mẫu "Chương {số}: {tên cảnh riêng của chương đó}" (3–7 từ tóm tắt biến cố riêng của chương đó). TUYỆT ĐỐI KHÔNG lặp lại tiêu đề Chương 1 cho Chương 2..${chapterCount}, và KHÔNG lấy Tiêu Đề Tổng Truyện gán cho mọi chương.
+7. Số thứ tự chapterNumber trong JSON phải đánh đúng từ ${batchStart} đến ${batchEnd}. Phong cách: ${styleGuide}. Góc nhìn: ${povInstruction}.${shortVideoFidelityInstruction}`
       : `You are a professional serialized fiction author writing multi-chapter stories for https://movieshd4k.com/.
 Current assignment: Write EXACTLY ${batchTotal} connected chapters (Chapters ${batchStart} through ${batchEnd} of a ${chapterCount}-chapter series):
 1. ${batchStart === 1 ? 'CHAPTER 1 IS THE MAIN STORY CONTENT: Hook readers immediately, introduce core characters, setting, and central conflict, ending on a cliffhanger leading into Chapter 2.' : `CHAPTERS ${batchStart}..${batchEnd}: Continue DIRECTLY from Chapter ${batchStart - 1} with fresh escalating events, vivid dialogue, and zero repetition.`}
 2. ${batchEnd === chapterCount ? `Chapter ${batchEnd} brings the full narrative arc to its emotional climax and satisfying resolution.` : `Chapter ${batchEnd} ends with an engaging hook leading seamlessly into Chapter ${batchEnd + 1}.`}
 3. STRICT WORD COUNT & SERIALIZED WEB-NOVEL LINE-BREAK CADENCE: EVERY SINGLE CHAPTER must be around 500 words (460–580 words PER CHAPTER), broken into 24–38 airy, scannable paragraphs in the "paragraphs" array.
-4. AUTOMATIC LINE-BREAK RULES (MANDATORY — match addictive serialized web-novel formatting):
-   - EVERY spoken dialogue line ("...") MUST be its OWN standalone item in "paragraphs" (keeping only its immediate speaker tag like: "He knew," she whispered.). NEVER bundle dialogue inside a narrative paragraph before or after it.
-   - EVERY short dramatic beat, reaction, pause, gaze, or emotional reveal MUST stand alone as a punchy 1-sentence paragraph (3–12 words, e.g., "Her father's picture.", "Ryan had broken it.", "She stopped.", "Amanda looked up.").
+4. AUTOMATIC LINE-BREAK RULES (MANDATORY):
+   - EVERY spoken dialogue line ("...") MUST be its OWN standalone item in "paragraphs" (keeping only its immediate speaker tag like: "He knew," she whispered.). NEVER bundle dialogue inside a narrative paragraph.
+   - EVERY short dramatic beat, reaction, pause, gaze, or emotional reveal MUST stand alone as a punchy 1-sentence paragraph (3–12 words).
    - Descriptive narrative paragraphs stay crisp at 1–2 short sentences max (~10–28 words, 1–3 lines). NEVER write dense 4+ line walls of text.
-5. UNIQUE STORY-SPECIFIC TITLE (MANDATORY): Field "title" MUST be a brand-new, gripping, complete serialized-story headline tailored specifically to THIS story's characters, conflict, and twist (crisp 8–16 words, under 110 characters, natural Title Case, zero emojis, zero #hashtags, complete sentence/clause). NEVER use generic titles like "A Story Worth Remembering" or repeat another story's title.
-6. Set chapterNumber in JSON cleanly from ${batchStart} to ${batchEnd}.
-7. Style: ${styleGuide}. POV: ${povInstruction}.${shortVideoFidelityInstruction}`;
+5. UNIQUE OVERALL STORY TITLE (MANDATORY): Field "title" MUST be a brand-new, gripping, complete overall story headline tailored specifically to THIS story's characters, conflict, and twist (8–16 words, under 110 characters, natural Title Case, zero emojis, zero #hashtags, never starting with "Chapter 1"). NEVER use generic titles like "A Story Worth Remembering" or copy Chapter 1's heading.
+6. DISTINCT PER-CHAPTER HEADINGS (MANDATORY): Every item in "chapters" MUST have its OWN unique scene-specific "heading" formatted strictly as "Chapter {N}: {Unique 2–6 word scene title for THAT chapter}". NEVER reuse Chapter 1's heading across Chapters 2..${chapterCount}, NEVER copy the overall Story Title into every chapter heading, and NEVER repeat any previous chapter's heading.
+7. Set chapterNumber in JSON cleanly from ${batchStart} to ${batchEnd}. Style: ${styleGuide}. POV: ${povInstruction}.${shortVideoFidelityInstruction}`;
 
   let usedGemini = false;
+  let usedModel = STORY_AI_MODEL;
   let warning = '';
   let generatedTitle = isContinuationBatch ? sourceTitle : '';
   let generatedSlug = isContinuationBatch ? params.existingSlug || slugifyStory(generatedTitle) : '';
@@ -1836,34 +1962,38 @@ Current assignment: Write EXACTLY ${batchTotal} connected chapters (Chapters ${b
   let chapters: StoryChapterPayload[] = [];
 
   const storyResponseSchema = {
-    type: Type.OBJECT,
+    type: 'object',
     properties: {
       title: {
-        type: Type.STRING,
+        type: 'string',
         description:
-          'A unique, gripping, complete story headline (8-22 words) tailored specifically to this story plot, characters, and twist. No emojis, no hashtags, never generic.',
+          'A unique, gripping, complete OVERALL story headline (8-16 words) tailored specifically to this story plot, characters, and twist. Never generic, never starting with Chapter 1.',
       },
       slug: {
-        type: Type.STRING,
+        type: 'string',
         description: 'URL-friendly lowercase hyphenated slug matching the unique story title.',
       },
-      excerpt: { type: Type.STRING },
-      videoPlotSummary: { type: Type.STRING },
+      excerpt: { type: 'string' },
+      videoPlotSummary: { type: 'string' },
       tags: {
-        type: Type.ARRAY,
-        items: { type: Type.STRING },
+        type: 'array',
+        items: { type: 'string' },
       },
       chapters: {
-        type: Type.ARRAY,
+        type: 'array',
         items: {
-          type: Type.OBJECT,
+          type: 'object',
           properties: {
-            chapterNumber: { type: Type.INTEGER },
-            heading: { type: Type.STRING },
-            summary: { type: Type.STRING },
+            chapterNumber: { type: 'integer' },
+            heading: {
+              type: 'string',
+              description:
+                'Distinct heading specific ONLY to this chapter: "Chapter N: <unique scene title>" (or "Chương N: <tên cảnh riêng>"). Must NEVER repeat Chapter 1 or any other chapter heading.',
+            },
+            summary: { type: 'string' },
             paragraphs: {
-              type: Type.ARRAY,
-              items: { type: Type.STRING },
+              type: 'array',
+              items: { type: 'string' },
             },
           },
           required: ['chapterNumber', 'heading', 'paragraphs'],
@@ -1884,7 +2014,7 @@ Current assignment: Write EXACTLY ${batchTotal} connected chapters (Chapters ${b
         generatedTitle = candidateTitle;
       } else {
         const firstChapterText = Array.isArray(parsed.chapters?.[0]?.paragraphs)
-          ? parsed.chapters[0].paragraphs.slice(0, 4).join(' ')
+          ? parsed.chapters[0].paragraphs.slice(0, 6).join(' ')
           : '';
         generatedTitle = deriveFallbackStoryTitle({
           plotSummary: generatedVideoPlotSummary,
@@ -1911,19 +2041,10 @@ Current assignment: Write EXACTLY ${batchTotal} connected chapters (Chapters ${b
     }
     if (Array.isArray(parsed.chapters) && parsed.chapters.length > 0) {
       const baseSlug = generatedSlug || slugifyStory(generatedTitle) || `story-${Date.now()}`;
-      chapters = parsed.chapters.slice(0, batchTotal).map((ch: any, idx: number) => {
+      const rawChapters = parsed.chapters.slice(0, batchTotal).map((ch: any, idx: number) => {
         const chNum = batchStart + idx;
         const isMain = chNum === 1;
-        const heading = String(
-          ch.heading ||
-            (language === 'vi'
-              ? isMain
-                ? 'Chương 1 (Nội dung chính)'
-                : `Chương ${chNum}`
-              : isMain
-              ? 'Chapter 1 (Main Story)'
-              : `Chapter ${chNum}`)
-        ).trim();
+        const heading = String(ch.heading || '').trim();
         const paras = Array.isArray(ch.paragraphs)
           ? ch.paragraphs.map((p: any) => String(p).trim()).filter(Boolean)
           : [];
@@ -1943,200 +2064,158 @@ Current assignment: Write EXACTLY ${batchTotal} connected chapters (Chapters ${b
           isMainContent: isMain,
         };
       });
+
+      // Deduplicate against ALL previously generated chapters (especially Chapter 1!) AND the overall Story Title
+      const priorStubs = priorHeadingsList.map((heading, idx) => ({
+        chapterNumber: idx + 1,
+        heading,
+        contentHtml: '',
+        isStub: true,
+      }));
+      const combinedNormalized = normalizeAndDeduplicateChapterHeadings(
+        [...priorStubs, ...rawChapters.map((c) => ({ ...c, isStub: false }))],
+        { storyTitle: generatedTitle, language }
+      );
+      const dedupedNew = combinedNormalized.filter((item: any) => !item.isStub);
+      chapters = rawChapters.map((c, idx) => ({
+        ...c,
+        heading: dedupedNew[idx]?.heading || c.heading,
+      }));
       usedGemini = true;
     }
   };
 
   const baseWriteDirective = `${
     !isContinuationBatch
-      ? `First invent a completely original, compelling, story-specific "title" (8-22 words, zero emojis/hashtags, never generic) tailored uniquely to THIS story's characters and twist, and set "slug" to match it. Then write`
+      ? `First invent a completely original, compelling, story-specific overall "title" (8-16 words, zero emojis/hashtags, never generic, never starting with Chapter 1) tailored uniquely to THIS story's characters and twist, and set "slug" to match it. Then write`
       : 'Write'
   } ${batchTotal} tightly linked chapters numbered strictly from Chapter ${batchStart} to Chapter ${batchEnd} (out of ${chapterCount} total chapters) in ${
     language === 'vi' ? 'Vietnamese' : 'English'
-  }. EACH chapter MUST be ~500 words divided into 24-38 airy serialized-novel paragraphs: every dialogue quote on its own paragraph, every dramatic reaction/pause on its own 1-sentence line, and narrative paragraphs strictly 1-2 short sentences max (~10-28 words). Return strictly valid JSON matching the schema.`;
+  }. Give EVERY chapter its OWN distinct scene-specific "heading" (NEVER duplicate Chapter 1's heading across other chapters). EACH chapter MUST be ~500 words divided into 24-38 airy serialized-novel paragraphs: every dialogue quote on its own paragraph, every dramatic reaction/pause on its own 1-sentence line, and narrative paragraphs strictly 1-2 short sentences max (~10-28 words). Return strictly valid JSON matching the schema.`;
 
-  if (ai) {
-    const shouldAttachVideoMedia = Boolean(
-      isShortVideoMode && parsedShortVideo && (!isContinuationBatch || !generatedVideoPlotSummary)
+  if (!ai) {
+    throw createHttpError(
+      'Chưa cấu hình GEMINI_API_KEY trên máy chủ nên AI không thể viết truyện. Vui lòng thiết lập API key trong Settings > Secrets.',
+      503
     );
+  }
 
-    let attachedMediaPart:
-      | { fileData: { fileUri: string; mimeType: string } }
-      | { inlineData: { mimeType: string; data: string } }
-      | null = null;
-    let tiktokVideoStreamUnavailable = false;
+  const shouldAttachVideoMedia = Boolean(
+    isShortVideoMode && parsedShortVideo && (!isContinuationBatch || !generatedVideoPlotSummary)
+  );
 
-    if (shouldAttachVideoMedia && parsedShortVideo) {
-      if (parsedShortVideo.platform === 'youtube') {
-        attachedMediaPart = {
-          fileData: {
-            fileUri: parsedShortVideo.canonicalWatchUrl,
-            mimeType: 'video/mp4',
-          },
+  let interactionVideoBlock: Record<string, any> | null = null;
+  let tiktokVideoStreamUnavailable = false;
+
+  if (shouldAttachVideoMedia && parsedShortVideo) {
+    if (parsedShortVideo.platform === 'youtube') {
+      interactionVideoBlock = {
+        type: 'video',
+        uri: parsedShortVideo.canonicalWatchUrl,
+        mime_type: 'video/mp4',
+      };
+    } else if (parsedShortVideo.platform === 'tiktok') {
+      const downloaded =
+        shortVideoContext?.downloadedMp4 ||
+        (shortVideoContext?.videoDownloadUrl
+          ? await downloadTikTokVideoBytesForGemini(shortVideoContext.videoDownloadUrl)
+          : null);
+      if (downloaded) {
+        interactionVideoBlock = {
+          type: 'video',
+          mime_type: downloaded.mimeType,
+          data: downloaded.base64,
         };
-      } else if (parsedShortVideo.platform === 'tiktok') {
-        const downloaded =
-          shortVideoContext?.downloadedMp4 ||
-          (shortVideoContext?.videoDownloadUrl
-            ? await downloadTikTokVideoBytesForGemini(shortVideoContext.videoDownloadUrl)
-            : null);
-        if (downloaded) {
-          attachedMediaPart = {
-            inlineData: {
-              mimeType: downloaded.mimeType,
-              data: downloaded.base64,
-            },
-          };
-        } else {
-          tiktokVideoStreamUnavailable = true;
-        }
+      } else {
+        tiktokVideoStreamUnavailable = true;
       }
     }
+  }
 
-    try {
-      if (tiktokVideoStreamUnavailable) {
-        const hasUsableTikTokText = Boolean(
-          (shortVideoContext?.title && shortVideoContext.title.length >= 6) ||
-            (shortVideoContext?.description && shortVideoContext.description.length >= 15) ||
-            params.topic.trim().length >= 10
-        );
-        if (!hasUsableTikTokText) {
-          throw createHttpError(
-            'Không thể tải luồng video TikTok này (video có thể đang để riêng tư, bị xóa hoặc giới hạn khu vực). Vui lòng kiểm tra lại link TikTok công khai hoặc nhập thêm ghi chú ngắn.',
-            422
-          );
-        }
-      }
+  if (tiktokVideoStreamUnavailable) {
+    const hasUsableTikTokText = Boolean(
+      (shortVideoContext?.title && !isGenericOrWeakStoryTitle(shortVideoContext.title)) ||
+        (shortVideoContext?.description && shortVideoContext.description.length >= 15) ||
+        params.topic.trim().length >= 10
+    );
+    if (!hasUsableTikTokText) {
+      throw createHttpError(
+        'Không thể tải luồng video TikTok này (video có thể đang để riêng tư, bị xóa hoặc giới hạn khu vực). Vui lòng kiểm tra lại link TikTok công khai hoặc nhập thêm ghi chú ngắn.',
+        422
+      );
+    }
+  }
 
-      const contentsPayload = attachedMediaPart
-        ? [
-            attachedMediaPart,
-            {
-              text: `${promptInputText}\n\nWatch and listen to the attached ${platformLabelEn} video from start to finish, summarize its real plot in "videoPlotSummary", and ${baseWriteDirective}`,
-            },
-          ]
-        : `${promptInputText}\n\n${baseWriteDirective}`;
+  const primaryInput = interactionVideoBlock
+    ? [
+        interactionVideoBlock,
+        {
+          type: 'text',
+          text: `${promptInputText}\n\nWatch and listen to the attached ${platformLabelEn} video from start to finish, summarize its real plot in "videoPlotSummary", and ${baseWriteDirective}`,
+        },
+      ]
+    : `${promptInputText}\n\n${baseWriteDirective}`;
 
-      let rawJson = '';
-      try {
-        const response = await ai.models.generateContent({
-          model: STORY_AI_MODEL,
-          contents: contentsPayload,
-          config: {
+  try {
+    const result = await runGeminiJsonInteraction(ai, {
+      input: primaryInput,
+      systemInstruction,
+      schema: storyResponseSchema,
+    });
+    usedModel = result.model;
+    applyParsedStoryJson(result.text);
+
+    if (usedGemini && tiktokVideoStreamUnavailable) {
+      warning =
+        'Không tải được trực tiếp luồng MP4 của video TikTok này — AI đã viết truyện dựa trên mô tả/tiêu đề video và ghi chú của bạn.';
+    }
+  } catch (err: any) {
+    if (typeof err?.statusCode === 'number') {
+      throw err;
+    }
+    if (isFatalGeminiBillingOrAuthError(err)) {
+      throw classifyGeminiApiError(err);
+    }
+
+    // If direct video attachment failed (e.g. unsupported URL/region restriction), retry once using REAL video metadata/user notes
+    if (interactionVideoBlock) {
+      const hasUsableTextMetadata = Boolean(
+        (shortVideoContext?.title && !isGenericOrWeakStoryTitle(shortVideoContext.title)) ||
+          (shortVideoContext?.description &&
+            shortVideoContext.description.length >= 15 &&
+            !isBoilerplateStoryText(shortVideoContext.description)) ||
+          params.topic.trim().length >= 10
+      );
+
+      if (hasUsableTextMetadata) {
+        try {
+          const textRetry = await runGeminiJsonInteraction(ai, {
+            input: `${promptInputText}\n\nBased faithfully on the ${platformLabelEn} video title, creator, description, and user notes above, fill "videoPlotSummary" and ${baseWriteDirective}`,
             systemInstruction,
-            responseMimeType: 'application/json',
-            responseSchema: storyResponseSchema,
-          },
-        });
-        rawJson = (response.text || '').trim();
-        if (rawJson) {
-          applyParsedStoryJson(rawJson);
-        }
-      } catch (primaryErr: any) {
-        // Automatic retry on backup Gemini model before falling back
-        const backupRes = await ai.models.generateContent({
-          model: STORY_AI_BACKUP_MODEL,
-          contents: contentsPayload,
-          config: {
-            systemInstruction,
-            responseMimeType: 'application/json',
-            responseSchema: storyResponseSchema,
-          },
-        });
-        rawJson = (backupRes.text || '').trim();
-        if (rawJson) {
-          applyParsedStoryJson(rawJson);
-        } else {
-          throw primaryErr;
-        }
-      }
-
-      if (usedGemini && tiktokVideoStreamUnavailable) {
-        warning =
-          'Không tải được trực tiếp luồng MP4 của video TikTok này — AI đã viết truyện dựa trên mô tả/tiêu đề video và ghi chú của bạn.';
-      }
-    } catch (err: any) {
-      if (typeof err?.statusCode === 'number') {
-        throw err;
-      }
-      const msg = String(err?.message || err || '');
-
-      // If direct video streaming failed (e.g., region/age restriction), retry once using real video title & description
-      if (attachedMediaPart) {
-        const hasUsableTextMetadata = Boolean(
-          (shortVideoContext?.title && shortVideoContext.title.length >= 4) ||
-            (shortVideoContext?.description && shortVideoContext.description.length >= 15) ||
-            params.topic.trim().length >= 10
-        );
-
-        if (hasUsableTextMetadata) {
-          try {
-            const textRetryRes = await ai.models.generateContent({
-              model: STORY_AI_BACKUP_MODEL,
-              contents: `${promptInputText}\n\nBased faithfully on the ${platformLabelEn} video title, creator, description, and user notes above, fill "videoPlotSummary" and ${baseWriteDirective}`,
-              config: {
-                systemInstruction,
-                responseMimeType: 'application/json',
-                responseSchema: storyResponseSchema,
-              },
-            });
-            const retryJson = (textRetryRes.text || '').trim();
-            if (retryJson) {
-              applyParsedStoryJson(retryJson);
-              warning = `Video ${platformLabelVi} này không cho phép đọc luồng hình ảnh trực tiếp — AI đã tự động viết trọn bộ truyện dựa trên tiêu đề và mô tả thực của video.`;
-            }
-          } catch (retryErr: any) {
-            const retryMsg = String(retryErr?.message || retryErr || '');
-            warning =
-              retryMsg.includes('429') || retryMsg.toLowerCase().includes('quota')
-                ? 'Gemini Free Tier đang chạm giới hạn lượt gọi tạm thời — đã dựng bộ chương ~500 từ/chương dự phòng để bạn chỉnh sửa ngay.'
-                : `Không thể phân tích video ${platformLabelVi} qua Gemini (${retryMsg.slice(0, 120)}) — đã tạo bộ chương dự phòng từ tiêu đề video.`;
-          }
-        } else {
-          throw createHttpError(
-            `Không thể đọc nội dung video ${platformLabelVi} này (video có thể ở chế độ riêng tư, bị xóa hoặc bị giới hạn độ tuổi). Vui lòng kiểm tra lại link công khai hoặc thêm ghi chú ngắn về nội dung video.`,
-            422
-          );
+            schema: storyResponseSchema,
+          });
+          usedModel = textRetry.model;
+          applyParsedStoryJson(textRetry.text);
+          warning = `Video ${platformLabelVi} này không cho phép đọc luồng hình ảnh trực tiếp — AI đã tự động viết trọn bộ truyện dựa trên tiêu đề và mô tả thực của video.`;
+        } catch (retryErr: any) {
+          throw classifyGeminiApiError(retryErr);
         }
       } else {
-        warning =
-          msg.includes('429') || msg.toLowerCase().includes('quota')
-            ? 'Gemini Free Tier đang chạm giới hạn lượt gọi tạm thời — đã dựng bộ chương ~500 từ/chương dự phòng để bạn chỉnh sửa ngay.'
-            : `Không gọi được Gemini Free Tier (${msg.slice(0, 120)}) — đã tạo bộ chương dự phòng.`;
+        throw createHttpError(
+          `Không thể đọc nội dung video ${platformLabelVi} này (video có thể đã bị xóa, để riêng tư hoặc giới hạn độ tuổi). Vui lòng dùng link video công khai khác hoặc nhập tóm tắt nội dung vào ô Ghi chú.`,
+          422
+        );
       }
+    } else {
+      throw classifyGeminiApiError(err);
     }
-  } else {
-    warning = isShortVideoMode
-      ? `Chưa phát hiện GEMINI_API_KEY trên máy chủ — chưa thể xem trực tiếp video ${platformLabelVi} bằng AI; đã dựng bộ chương dự phòng từ thông tin video.`
-      : 'Chưa phát hiện GEMINI_API_KEY trên máy chủ — đã tạo bộ truyện nhiều chương (~500 từ/chương) dùng chung 1 ảnh đại diện để bạn chỉnh sửa hoặc thêm key để AI viết sâu hơn.';
   }
 
   if (chapters.length === 0) {
-    const fallbackTitleSeed =
-      generatedTitle && !isGenericOrWeakStoryTitle(generatedTitle)
-        ? generatedTitle
-        : deriveFallbackStoryTitle({
-            plotSummary: generatedVideoPlotSummary,
-            sourceText: sourceText || shortVideoContext?.description,
-            videoTitle: shortVideoContext?.title,
-            topic: params.topic,
-            language,
-          });
-    const fallback = buildFallbackMultiChapterStory({
-      title: fallbackTitleSeed,
-      sourceText: sourceText || shortVideoContext?.description || params.topic || shortVideoContext?.title || '',
-      language,
-      chapterCount,
-      batchStartChapter: batchStart,
-      batchEndChapter: batchEnd,
-      existingSlug: isContinuationBatch ? generatedSlug : '',
-      sharedCoverImageUrl: singleCoverUrl,
-    });
-    generatedTitle = fallback.title;
-    generatedSlug = fallback.slug;
-    generatedExcerpt = fallback.excerpt;
-    generatedTags = fallback.tags;
-    chapters = fallback.chapters;
+    throw createHttpError(
+      'AI chưa trả về được nội dung các chương hợp lệ. Vui lòng thử bấm viết lại.',
+      502
+    );
   }
 
   // Final guarantee: never return a generic/blank title
@@ -2157,7 +2236,7 @@ Current assignment: Write EXACTLY ${batchTotal} connected chapters (Chapters ${b
   return {
     ok: true,
     usedGemini,
-    model: STORY_AI_MODEL,
+    model: usedModel,
     ...(warning ? { warning } : {}),
     title: generatedTitle,
     slug: generatedSlug || slugifyStory(generatedTitle) || `story-${Date.now()}`,
@@ -2221,16 +2300,19 @@ export async function generateStoryTitleWithAi(params: {
 }): Promise<{
   ok: boolean;
   usedGemini: boolean;
+  warning?: string;
   title: string;
   slug: string;
   summary: string;
   excerpt: string;
+  chapterHeadings?: { chapterNumber: number; heading: string }[];
 }> {
   const language: 'en' | 'vi' = params.language === 'vi' ? 'vi' : 'en';
   const storyStyle: StoryStyleKey = params.storyStyle || 'emotional_drama';
+  const inputChapters = Array.isArray(params.chapters) ? params.chapters : [];
   const storyDigest =
-    Array.isArray(params.chapters) && params.chapters.length > 0
-      ? buildFullStoryDigestForSummary(params.chapters, 5200)
+    inputChapters.length > 0
+      ? buildFullStoryDigestForSummary(inputChapters, 5200)
       : buildFullStoryDigestForSummary(params.content || '', 5200);
   const plotSummary = String(params.videoPlotSummary || '').trim().slice(0, 2000);
   const topic = String(params.topic || '').trim().slice(0, 1500);
@@ -2244,17 +2326,33 @@ export async function generateStoryTitleWithAi(params: {
     );
   }
 
+  if (
+    storyDigest &&
+    isBoilerplateStoryText(storyDigest) &&
+    !plotSummary &&
+    !topic
+  ) {
+    throw createHttpError(
+      'Nội dung hiện tại đang là văn mẫu cũ (lỗi tạo truyện trước đó), chưa phải truyện thật nên không thể đặt tiêu đề chuẩn. Hãy xóa bản nháp này và tạo truyện mới.',
+      422
+    );
+  }
+
   const ai = createFreeGeminiClient();
   let usedGemini = false;
+  let warning = '';
   let finalTitle = '';
   let finalSummary = '';
+  let aiChapterHeadings: { chapterNumber: number; heading: string }[] = [];
 
   if (ai) {
     const styleGuide = STORY_STYLE_DESCRIPTIONS[storyStyle][language];
     const promptLines = [
       plotSummary ? `Verified Video / Story Plot:\n${plotSummary}` : '',
       topic ? `User Premise / Notes:\n${topic}` : '',
-      videoTitle ? `Raw Source Caption (DO NOT copy verbatim or keep cut-off words):\n${videoTitle}` : '',
+      videoTitle && !isGenericOrWeakStoryTitle(videoTitle)
+        ? `Raw Source Caption (DO NOT copy verbatim or keep cut-off words):\n${videoTitle}`
+        : '',
       storyDigest ? `Completed Story Digest (Opening, Middle & Ending):\n${storyDigest}` : '',
       currentTitle && !isGenericOrWeakStoryTitle(currentTitle)
         ? `Previous Title (generate a FRESH, distinct, even stronger complete headline — do NOT repeat this):\n${currentTitle}`
@@ -2263,73 +2361,99 @@ export async function generateStoryTitleWithAi(params: {
       .filter(Boolean)
       .join('\n\n');
 
+    const chapterListCount = inputChapters.length;
     const systemInstruction =
       language === 'vi'
         ? `Bạn là tổng biên tập truyện dài kỳ chuyên nghiệp cho https://movieshd4k.com/.
-Truyện đã viết xong. Hãy đọc toàn bộ mạch truyện (mở đầu, cao trào, kết thúc) và thực hiện ĐỒNG THỜI 2 việc:
-1. "summary": Viết đoạn TÓM TẮT CÂU CHUYỆN thật cuốn hút trong 2–3 câu hoàn chỉnh (45–85 từ), nêu rõ nhân vật chính, biến cố lớn nhất và nút thắt cảm xúc khiến người đọc muốn bấm đọc ngay (không chép câu mở đầu chung chung).
-2. "title": Từ chính đoạn tóm tắt đó, đặt ĐÚNG 1 TIÊU ĐỀ TRUYỆN hoàn chỉnh, độc nhất và trọn nghĩa (8–16 từ, dưới 105 ký tự, tự nhiên, không emoji, không #hashtag, TUYỆT ĐỐI không kết thúc lửng bằng giới từ/từ nối như "trước mặt", "khi", "của", "và"). TUYỆT ĐỐI KHÔNG dùng tiêu đề chung chung như "Câu chuyện đặc biệt hôm nay".
+Truyện đã viết xong. Hãy đọc toàn bộ mạch truyện (mở đầu, cao trào, kết thúc) và thực hiện ĐỒNG THỜI các việc sau:
+1. "summary": Viết đoạn TÓM TẮT CÂU CHUYỆN thật cuốn hút trong 2–3 câu hoàn chỉnh (45–85 từ), nêu rõ nhân vật chính, biến cố lớn nhất và nút thắt cảm xúc khiến người đọc muốn bấm đọc ngay.
+2. "title": Từ chính đoạn tóm tắt đó, đặt ĐÚNG 1 TIÊU ĐỀ TỔNG TRUYỆN hoàn chỉnh, độc nhất và trọn nghĩa (8–16 từ, dưới 105 ký tự, tự nhiên, không emoji, không #hashtag, KHÔNG bắt đầu bằng "Chương 1", TUYỆT ĐỐI không kết thúc lửng bằng giới từ/từ nối). TUYỆT ĐỐI KHÔNG dùng tiêu đề chung chung hay lấy tên Chương 1 làm tiêu đề tổng truyện.
+${
+  chapterListCount > 0
+    ? `3. "chapterHeadings": Trả về danh sách ĐÚNG ${chapterListCount} mục tương ứng từng chương (chapterNumber từ 1 đến ${chapterListCount}), mỗi chương có 1 tên chương ĐỘC LẬP theo mẫu "Chương N: <tên cảnh riêng 3–6 từ>". TUYỆT ĐỐI KHÔNG lặp lại tên Chương 1 cho các chương 2..${chapterListCount} và KHÔNG copy tiêu đề tổng truyện.`
+    : ''
+}
 Phong cách: ${styleGuide}.`
         : `You are the chief serialized-fiction editor for https://movieshd4k.com/.
-The story is now complete. Read the entire finished story arc (opening, conflict, climax, resolution) and do BOTH tasks together:
-1. "summary": Write a crisp, gripping 2–3 sentence STORY SUMMARY (45–80 words) capturing the protagonist, central betrayal/conflict, and emotional turning point that hooks readers immediately (never generic filler).
-2. "title": Directly from that completed story and summary, craft ONE brand-new, complete, self-contained serialized-story HEADLINE (8–16 words, under 110 characters, natural Title Case, zero emojis, zero #hashtags). It MUST be a grammatically COMPLETE headline — NEVER trailing off on a preposition, article, or unfinished phrase (like "...in Front" or "...Opened The"), and NEVER generic like "A Story Worth Remembering".
+The story is now complete. Read the entire finished story arc (opening, conflict, climax, resolution) and do these tasks together:
+1. "summary": Write a crisp, gripping 2–3 sentence STORY SUMMARY (45–80 words) capturing the protagonist, central betrayal/conflict, and emotional turning point that hooks readers immediately.
+2. "title": Directly from that completed story and summary, craft ONE brand-new, complete, self-contained OVERALL STORY HEADLINE (8–16 words, under 110 characters, natural Title Case, zero emojis, zero #hashtags, NEVER starting with "Chapter 1"). It MUST be grammatically COMPLETE — NEVER trailing off on a preposition/article, NEVER generic like "A Story Worth Remembering", and NEVER copied from Chapter 1's heading.
+${
+  chapterListCount > 0
+    ? `3. "chapterHeadings": Return EXACTLY ${chapterListCount} items (chapterNumber 1..${chapterListCount}), each with its OWN distinct scene heading formatted "Chapter N: <unique 2–6 word scene title>". NEVER repeat Chapter 1's title across Chapters 2..${chapterListCount} and NEVER copy the overall story title.`
+    : ''
+}
 Style: ${styleGuide}.`;
 
-    const responseSchema = {
-      type: Type.OBJECT,
+    const responseSchema: Record<string, any> = {
+      type: 'object',
       properties: {
         summary: {
-          type: Type.STRING,
+          type: 'string',
           description:
             'A compelling 2-3 sentence summary (45-80 words) of the completed story capturing main characters, conflict, and hook.',
         },
         title: {
-          type: Type.STRING,
+          type: 'string',
           description:
-            'A unique, gripping, grammatically COMPLETE story headline (8-16 words, under 110 chars) derived from the summary. Never ends on a dangling word. No emojis or hashtags.',
+            'A unique, gripping, grammatically COMPLETE overall story headline (8-16 words, under 110 chars) derived from the summary. Never starts with Chapter 1, never generic.',
         },
         slug: {
-          type: Type.STRING,
+          type: 'string',
           description: 'Lowercase URL slug matching the final title.',
         },
+        ...(chapterListCount > 0
+          ? {
+              chapterHeadings: {
+                type: 'array',
+                items: {
+                  type: 'object',
+                  properties: {
+                    chapterNumber: { type: 'integer' },
+                    heading: { type: 'string' },
+                  },
+                  required: ['chapterNumber', 'heading'],
+                },
+              },
+            }
+          : {}),
       },
       required: ['summary', 'title', 'slug'],
     };
 
-    const modelsToTry = [STORY_AI_MODEL, STORY_AI_BACKUP_MODEL];
-    for (const modelName of modelsToTry) {
-      try {
-        const response = await ai.models.generateContent({
-          model: modelName,
-          contents: `${promptLines}\n\nFirst write the 2-3 sentence "summary" of the completed story, then craft the complete, gripping "title" and matching "slug" in ${
-            language === 'vi' ? 'Vietnamese' : 'English'
-          }. Return strictly valid JSON.`,
-          config: {
-            systemInstruction,
-            responseMimeType: 'application/json',
-            responseSchema,
-          },
-        });
+    try {
+      const result = await runGeminiJsonInteraction(ai, {
+        input: `${promptLines}\n\nFirst write the 2-3 sentence "summary" of the completed story, then craft the complete, gripping overall "title", matching "slug"${
+          chapterListCount > 0 ? ', and distinct per-chapter "chapterHeadings"' : ''
+        } in ${language === 'vi' ? 'Vietnamese' : 'English'}. Return strictly valid JSON.`,
+        systemInstruction,
+        schema: responseSchema,
+      });
 
-        const raw = (response.text || '').trim();
-        if (raw) {
-          const parsed = JSON.parse(raw);
-          const cleanedSummary = String(parsed.summary || '').replace(/\s+/g, ' ').trim();
-          const cleanedTitle = sanitizeStoryTitle(String(parsed.title || ''), 155);
-          if (cleanedSummary.length >= 25) {
-            finalSummary = cleanedSummary;
-          }
-          if (cleanedTitle && !isGenericOrWeakStoryTitle(cleanedTitle)) {
-            finalTitle = cleanedTitle;
-            usedGemini = true;
-            break;
-          }
-        }
-      } catch {
-        // Try backup model next
+      const parsed = JSON.parse(result.text);
+      const cleanedSummary = String(parsed.summary || '').replace(/\s+/g, ' ').trim();
+      const cleanedTitle = sanitizeStoryTitle(String(parsed.title || ''), 155);
+      if (cleanedSummary.length >= 25 && !isBoilerplateStoryText(cleanedSummary)) {
+        finalSummary = cleanedSummary;
       }
+      if (cleanedTitle && !isGenericOrWeakStoryTitle(cleanedTitle)) {
+        finalTitle = cleanedTitle;
+        usedGemini = true;
+      }
+      if (Array.isArray(parsed.chapterHeadings)) {
+        aiChapterHeadings = parsed.chapterHeadings
+          .map((item: any, idx: number) => ({
+            chapterNumber: Math.max(1, Number(item?.chapterNumber || idx + 1)),
+            heading: String(item?.heading || '').trim(),
+          }))
+          .filter((item: any) => Boolean(item.heading));
+      }
+    } catch (err: any) {
+      const classified = classifyGeminiApiError(err);
+      warning = classified.message;
     }
+  } else {
+    warning = 'Chưa cấu hình GEMINI_API_KEY — đang rút trích tiêu đề & tóm tắt trực tiếp từ nội dung truyện.';
   }
 
   if (!finalSummary) {
@@ -2351,14 +2475,36 @@ Style: ${styleGuide}.`;
     });
   }
 
+  let normalizedChapterHeadings: { chapterNumber: number; heading: string }[] | undefined;
+  if (inputChapters.length > 0) {
+    const aiMap = new Map(aiChapterHeadings.map((h) => [h.chapterNumber, h.heading]));
+    const merged = inputChapters.map((ch, idx) => {
+      const num = Math.max(1, Number(ch.chapterNumber || idx + 1));
+      return {
+        chapterNumber: num,
+        heading: aiMap.get(num) || String(ch.heading || '').trim(),
+        contentHtml: ch.contentHtml,
+      };
+    });
+    normalizedChapterHeadings = normalizeAndDeduplicateChapterHeadings(merged, {
+      storyTitle: finalTitle,
+      language,
+    }).map((ch) => ({
+      chapterNumber: ch.chapterNumber,
+      heading: ch.heading,
+    }));
+  }
+
   const finalSlug = slugifyStory(finalTitle) || `story-${Date.now()}`;
   return {
     ok: true,
     usedGemini,
+    ...(warning ? { warning } : {}),
     title: finalTitle,
     slug: finalSlug,
     summary: finalSummary || finalTitle,
     excerpt: finalSummary || finalTitle,
+    ...(normalizedChapterHeadings ? { chapterHeadings: normalizedChapterHeadings } : {}),
   };
 }
 
@@ -2376,6 +2522,7 @@ export async function publishLinkedNpChapterOnMoviesHd4k(params: {
   chapterNumber: number;
   storyTitle: string;
   chapterHeading: string;
+  language?: 'en' | 'vi';
   slug?: string;
   contentHtml: string;
   excerpt?: string;
@@ -2423,9 +2570,14 @@ export async function publishLinkedNpChapterOnMoviesHd4k(params: {
     throw new Error(`Không mở được trình tạo chương (np_chapter) trên ${DEFAULT_MOVIES_SITE}.`);
   }
 
-  const chapterFullTitle = params.chapterHeading.trim()
-    ? `${params.chapterHeading.trim()}`
-    : `${params.storyTitle.trim()} - Chương ${params.chapterNumber}`;
+  const inferredLang: 'en' | 'vi' =
+    params.language === 'vi' || /chương\s*\d+/i.test(params.chapterHeading || '') ? 'vi' : 'en';
+  const chapterFullTitle = buildDistinctChapterWpTitle({
+    chapterNumber: params.chapterNumber,
+    chapterHeading: params.chapterHeading,
+    storyTitle: params.storyTitle,
+    language: inferredLang,
+  });
 
   const wpStatus = params.status === 'draft' ? 'draft' : 'publish';
   const form = new URLSearchParams({

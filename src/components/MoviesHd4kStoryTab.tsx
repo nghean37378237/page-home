@@ -54,7 +54,12 @@ import {
   isImageDataUrl,
 } from '../utils/videoFramePicker';
 import { formatStoryHtmlWithAiryBreaks } from '../utils/storyParagraphFormatter';
-import { isGenericOrWeakStoryTitle } from '../utils/storyTitleHelper';
+import {
+  isGenericOrWeakStoryTitle,
+  isBoilerplateStoryText,
+  normalizeAndDeduplicateChapterHeadings,
+  stripChapterHeadingPrefix,
+} from '../utils/storyTitleHelper';
 
 interface MoviesWpCategoryItem {
   id: number;
@@ -654,21 +659,20 @@ export const MoviesHd4kStoryTab: React.FC<MoviesHd4kStoryTabProps> = ({
             },
           ];
 
-    const newHeading =
-      aiLanguage === 'vi'
-        ? `Chương ${nextNum}: Diễn biến tiếp theo`
-        : `Chapter ${nextNum}: The Next Turning Point`;
     const newHtml = '<p></p>';
     const nextChapter: StoryChapterItem = {
       chapterNumber: nextNum,
-      heading: newHeading,
+      heading: '',
       slug: `${baseSlug}-chuong-${nextNum}`,
       contentHtml: newHtml,
       excerpt: '',
       wordCount: countPlainWords(newHtml),
       isMainContent: false,
     };
-    const nextList = [...baseChapters, nextChapter];
+    const nextList = normalizeAndDeduplicateChapterHeadings([...baseChapters, nextChapter], {
+      storyTitle: title,
+      language: aiLanguage,
+    });
     setStoryChapters(nextList);
     setActiveChapterIndex(nextList.length - 1);
     setPreviewAllChapters(false);
@@ -807,10 +811,14 @@ export const MoviesHd4kStoryTab: React.FC<MoviesHd4kStoryTabProps> = ({
       };
     });
 
-    setStoryChapters(nextChapters);
+    const dedupedChapters = normalizeAndDeduplicateChapterHeadings(nextChapters, {
+      storyTitle: title,
+      language: aiLanguage,
+    });
+    setStoryChapters(dedupedChapters);
     setActiveChapterIndex(0);
     setPreviewAllChapters(false);
-    setContent(nextChapters[0].contentHtml);
+    setContent(dedupedChapters[0].contentHtml);
     setNotice({
       type: 'success',
       message: `Đã tách thành ${nextChapters.length} chương: Chương 1 giữ trong Stories (Nội dung chính), Chương 2..${nextChapters.length} sẽ lưu vào mục Chapters (np_chapter) trên movieshd4k.com.`,
@@ -1103,7 +1111,7 @@ export const MoviesHd4kStoryTab: React.FC<MoviesHd4kStoryTabProps> = ({
         .map((c) => c.name)
         .join(', ');
 
-      // Every new story (from_youtube / from_idea / from_url) must get its OWN fresh title, slug & WP post
+      // Every new story (from_youtube / from_idea / from_url) must get its OWN fresh title, slug, excerpt & chapters
       const isFreshStoryGeneration = isUsingShortVideo || aiMode !== 'rewrite_draft';
       const previousTitleSnapshot = title.trim();
       if (isFreshStoryGeneration) {
@@ -1111,6 +1119,11 @@ export const MoviesHd4kStoryTab: React.FC<MoviesHd4kStoryTabProps> = ({
         setPublishedResult(null);
         setTitle('');
         setSlug('');
+        setExcerpt('');
+        setStoryChapters([]);
+        setActiveChapterIndex(0);
+        setPreviewAllChapters(false);
+        setContent('');
         setAutoSlug(true);
       }
 
@@ -1179,6 +1192,10 @@ export const MoviesHd4kStoryTab: React.FC<MoviesHd4kStoryTabProps> = ({
             batchStartChapter: batchStart,
             batchEndChapter: batchEnd,
             previousStoryContext: prevTailContext,
+            existingChapterHeadings:
+              accumulatedChapters.length > 0
+                ? accumulatedChapters.map((c) => c.heading)
+                : undefined,
             sharedCoverImageUrl: lockedCoverUrl || undefined,
             existingSlug: lockedSlug || undefined,
             language: aiLanguage,
@@ -1272,6 +1289,11 @@ export const MoviesHd4kStoryTab: React.FC<MoviesHd4kStoryTabProps> = ({
             };
           });
           accumulatedChapters.push(...normalizedBatch);
+          const dedupedSoFar = normalizeAndDeduplicateChapterHeadings(accumulatedChapters, {
+            storyTitle: lockedTitle,
+            language: aiLanguage,
+          });
+          accumulatedChapters.splice(0, accumulatedChapters.length, ...dedupedSoFar);
           setStoryChapters([...accumulatedChapters]);
           if (batchStart === 1 && accumulatedChapters[0]) {
             setActiveChapterIndex(0);
@@ -1286,10 +1308,10 @@ export const MoviesHd4kStoryTab: React.FC<MoviesHd4kStoryTabProps> = ({
       }
 
       // Bước hoàn tất sau khi viết xong toàn bộ câu chuyện:
-      // AI đọc lại toàn bộ các chương đã viết để TÓM TẮT CÂU CHUYỆN & ĐẶT TIÊU ĐỀ HOÀN CHỈNH (tránh tiêu đề cắt lửng hoặc chung chung)
+      // AI đọc lại toàn bộ các chương đã viết để TÓM TẮT CÂU CHUYỆN, ĐẶT TIÊU ĐỀ TỔNG TRUYỆN & ĐỒNG BỘ TÊN RIÊNG TỪNG CHƯƠNG
       if (accumulatedChapters.length > 0 || content.trim()) {
         setPublishProgress(
-          'Đang đọc lại toàn bộ truyện đã viết để tóm tắt nội dung & đặt tiêu đề hoàn chỉnh...'
+          'Đang đọc lại toàn bộ truyện đã viết để tóm tắt nội dung, đặt tiêu đề tổng & phân biệt tên từng chương...'
         );
         try {
           const finalizeRes = await fetch('/api/movieshd4k-publish', {
@@ -1313,22 +1335,34 @@ export const MoviesHd4kStoryTab: React.FC<MoviesHd4kStoryTabProps> = ({
           });
           const finalizeData = await parseJsonSafe(finalizeRes);
           if (finalizeRes.ok && finalizeData?.ok) {
-            if (finalizeData.title) {
-              const finalTitle = String(finalizeData.title).trim();
-              const finalSlug = String(finalizeData.slug || slugifyStoryText(finalTitle));
+            const finalTitle = finalizeData.title ? String(finalizeData.title).trim() : lockedTitle;
+            const finalSlug = String(finalizeData.slug || slugifyStoryText(finalTitle));
+            if (finalTitle) {
               lockedTitle = finalTitle;
               lockedSlug = finalSlug;
               setTitle(finalTitle);
               setSlug(finalSlug);
               setAutoSlug(true);
-              if (accumulatedChapters.length > 0) {
-                const syncedChapters = accumulatedChapters.map((ch) => ({
+            }
+            if (accumulatedChapters.length > 0) {
+              const headingByNum = new Map<number, string>(
+                Array.isArray(finalizeData.chapterHeadings)
+                  ? finalizeData.chapterHeadings.map((h: any) => [
+                      Number(h.chapterNumber),
+                      String(h.heading || '').trim(),
+                    ])
+                  : []
+              );
+              const syncedChapters = normalizeAndDeduplicateChapterHeadings(
+                accumulatedChapters.map((ch) => ({
                   ...ch,
+                  heading: headingByNum.get(ch.chapterNumber) || ch.heading,
                   slug: ch.chapterNumber === 1 ? finalSlug : `${finalSlug}-chuong-${ch.chapterNumber}`,
-                }));
-                accumulatedChapters.splice(0, accumulatedChapters.length, ...syncedChapters);
-                setStoryChapters([...syncedChapters]);
-              }
+                })),
+                { storyTitle: finalTitle, language: aiLanguage }
+              );
+              accumulatedChapters.splice(0, accumulatedChapters.length, ...syncedChapters);
+              setStoryChapters([...syncedChapters]);
             }
             const finalSummary = String(finalizeData.summary || finalizeData.excerpt || '').trim();
             if (finalSummary) {
@@ -1417,17 +1451,35 @@ export const MoviesHd4kStoryTab: React.FC<MoviesHd4kStoryTabProps> = ({
       if (nextSummary) {
         setExcerpt(nextSummary);
       }
-      if (storyChapters.length > 0 && nextSlug) {
+      if (storyChapters.length > 0) {
+        const headingByNum = new Map<number, string>(
+          Array.isArray(data.chapterHeadings)
+            ? data.chapterHeadings.map((h: any) => [
+                Number(h.chapterNumber),
+                String(h.heading || '').trim(),
+              ])
+            : []
+        );
         setStoryChapters((prev) =>
-          prev.map((ch) => ({
-            ...ch,
-            slug: ch.chapterNumber === 1 ? nextSlug : `${nextSlug}-chuong-${ch.chapterNumber}`,
-          }))
+          normalizeAndDeduplicateChapterHeadings(
+            prev.map((ch) => ({
+              ...ch,
+              heading: headingByNum.get(ch.chapterNumber) || ch.heading,
+              slug: nextSlug
+                ? ch.chapterNumber === 1
+                  ? nextSlug
+                  : `${nextSlug}-chuong-${ch.chapterNumber}`
+                : ch.slug,
+            })),
+            { storyTitle: nextTitle, language: aiLanguage }
+          )
         );
       }
       setNotice({
-        type: 'success',
-        message: `Đã tóm tắt câu chuyện & đặt tiêu đề mới: "${nextTitle}"`,
+        type: data.warning ? 'info' : 'success',
+        message: data.warning
+          ? `${data.warning} · Đã tách tên chương riêng & đặt tiêu đề: "${nextTitle}"`
+          : `Đã tóm tắt câu chuyện, đặt tiêu đề mới: "${nextTitle}" & tách tên riêng cho từng chương.`,
       });
     } catch (err: any) {
       setNotice({ type: 'error', message: err?.message || 'Lỗi khi tóm tắt & đặt tiêu đề tự động' });
@@ -1676,16 +1728,25 @@ export const MoviesHd4kStoryTab: React.FC<MoviesHd4kStoryTabProps> = ({
   };
 
   const handlePublishStory = async () => {
-    const activeSyncedChapters = storyChapters.map((ch, idx) =>
+    const rawSyncedChapters = storyChapters.map((ch, idx) =>
       idx === activeChapterIndex
         ? { ...ch, contentHtml: content, wordCount: countPlainWords(content) }
         : ch
     );
-    const hasMultiChapters = activeSyncedChapters.length >= 2 && targetConfig.targetMode !== 'webhook';
-    const mainChapterContent = hasMultiChapters ? activeSyncedChapters[0].contentHtml : content;
+    const hasMultiChapters = rawSyncedChapters.length >= 2 && targetConfig.targetMode !== 'webhook';
+    const mainChapterContent = hasMultiChapters ? rawSyncedChapters[0].contentHtml : content;
 
     if (!mainChapterContent.trim()) {
       setNotice({ type: 'error', message: 'Nội dung Chương 1 (Nội dung chính) đang trống.' });
+      return;
+    }
+
+    if (isBoilerplateStoryText(mainChapterContent)) {
+      setNotice({
+        type: 'error',
+        message:
+          'Nội dung hiện tại là văn mẫu cũ (từ lỗi AI trước đó), không thể đăng lên movieshd4k.com. Hãy bấm "+ Truyện Mới" và tạo lại truyện thật.',
+      });
       return;
     }
 
@@ -1699,11 +1760,15 @@ export const MoviesHd4kStoryTab: React.FC<MoviesHd4kStoryTabProps> = ({
       let resolvedTitle = title.trim();
       let resolvedSlug = slug.trim();
       let resolvedExcerpt = excerpt.trim();
+      let activeSyncedChapters = normalizeAndDeduplicateChapterHeadings(rawSyncedChapters, {
+        storyTitle: resolvedTitle,
+        language: aiLanguage,
+      });
       const needsAutoSummaryOrTitle =
         !resolvedTitle ||
         isGenericOrWeakStoryTitle(resolvedTitle) ||
         !resolvedExcerpt ||
-        /the room fell completely silent/i.test(resolvedExcerpt);
+        isBoilerplateStoryText(resolvedExcerpt);
 
       if (needsAutoSummaryOrTitle) {
         setPublishProgress('Đang tự động tóm tắt câu chuyện & đặt tiêu đề hoàn chỉnh trước khi xuất bản...');
@@ -1744,14 +1809,40 @@ export const MoviesHd4kStoryTab: React.FC<MoviesHd4kStoryTabProps> = ({
               resolvedExcerpt = nextSummary;
               setExcerpt(nextSummary);
             }
+            if (Array.isArray(titleData.chapterHeadings) && activeSyncedChapters.length > 0) {
+              const headingByNum = new Map<number, string>(
+                titleData.chapterHeadings.map((h: any) => [
+                  Number(h.chapterNumber),
+                  String(h.heading || '').trim(),
+                ])
+              );
+              activeSyncedChapters = normalizeAndDeduplicateChapterHeadings(
+                activeSyncedChapters.map((ch) => ({
+                  ...ch,
+                  heading: headingByNum.get(ch.chapterNumber) || ch.heading,
+                })),
+                { storyTitle: resolvedTitle, language: aiLanguage }
+              );
+              setStoryChapters(activeSyncedChapters);
+            }
           }
         } catch {
           // Will validate resolvedTitle below
         }
       }
 
-      if (!resolvedTitle) {
-        setNotice({ type: 'error', message: 'Vui lòng nhập tiêu đề truyện.' });
+      if (activeSyncedChapters.length > 0) {
+        activeSyncedChapters = normalizeAndDeduplicateChapterHeadings(activeSyncedChapters, {
+          storyTitle: resolvedTitle,
+          language: aiLanguage,
+        });
+      }
+
+      if (!resolvedTitle || isGenericOrWeakStoryTitle(resolvedTitle)) {
+        setNotice({
+          type: 'error',
+          message: 'Tiêu đề tổng truyện chưa hợp lệ hoặc còn chung chung — vui lòng nhập tiêu đề riêng cho câu chuyện này.',
+        });
         return;
       }
       if (!resolvedSlug) {
@@ -1895,6 +1986,7 @@ export const MoviesHd4kStoryTab: React.FC<MoviesHd4kStoryTabProps> = ({
               postType,
               storyTitle: resolvedTitle,
               chapterHeading: ch.heading,
+              language: aiLanguage,
               slug: `${resolvedSlug}-chuong-${ch.chapterNumber}`,
               contentHtml: chBaseHtml,
               excerpt: ch.excerpt || '',
@@ -2902,13 +2994,22 @@ export const MoviesHd4kStoryTab: React.FC<MoviesHd4kStoryTabProps> = ({
               <div className="p-4 space-y-3">
                 {/* Tiêu đề, Tóm tắt & Slug */}
                 <div className="space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <label
+                      htmlFor="story-title-input"
+                      className="text-[11px] font-bold text-slate-700"
+                    >
+                      Tiêu Đề Tổng Truyện (Đăng bài gốc Stories · Riêng biệt hoàn toàn với tên từng Chương 1..N)
+                    </label>
+                  </div>
                   <div className="flex flex-col sm:flex-row gap-2">
                     <input
+                      id="story-title-input"
                       type="text"
                       value={title}
                       onChange={(e) => setTitle(e.target.value)}
                       data-testid="story-title-input"
-                      placeholder="Tiêu đề truyện cuốn hút (tự tóm tắt & đặt tiêu đề sau khi viết xong...)"
+                      placeholder="Tiêu đề tổng của câu chuyện (tự tóm tắt & đặt tiêu đề hoàn chỉnh sau khi viết xong...)"
                       className="flex-1 min-w-0 px-3.5 py-2.5 text-sm font-bold rounded-lg border border-slate-300 text-slate-900 focus:outline-hidden focus:ring-2 focus:ring-indigo-500"
                     />
                     <button
@@ -2916,7 +3017,7 @@ export const MoviesHd4kStoryTab: React.FC<MoviesHd4kStoryTabProps> = ({
                       onClick={() => void handleGenerateTitleOnly()}
                       disabled={generatingTitle || aiLoading}
                       aria-label="AI tóm tắt câu chuyện và đặt tiêu đề"
-                      title="AI đọc toàn bộ truyện đã viết để tóm tắt nội dung và đặt 1 tiêu đề hoàn chỉnh"
+                      title="AI đọc toàn bộ truyện đã viết để tóm tắt nội dung, đặt tiêu đề tổng & tách tên riêng cho từng chương"
                       className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white text-xs font-bold whitespace-nowrap cursor-pointer transition-colors shrink-0 shadow-xs"
                     >
                       <Sparkles className={`w-3.5 h-3.5 ${generatingTitle ? 'animate-spin' : ''}`} />
@@ -3051,6 +3152,7 @@ export const MoviesHd4kStoryTab: React.FC<MoviesHd4kStoryTabProps> = ({
                               <button
                                 type="button"
                                 onClick={() => handleSelectChapterTab(idx)}
+                                title={ch.heading}
                                 className="inline-flex items-center gap-1.5 px-2.5 py-1.5 cursor-pointer"
                               >
                                 <span>
@@ -3058,6 +3160,15 @@ export const MoviesHd4kStoryTab: React.FC<MoviesHd4kStoryTabProps> = ({
                                     ? '★ Chương 1 (Stories)'
                                     : `Chương ${ch.chapterNumber} (Chapters)`}
                                 </span>
+                                {stripChapterHeadingPrefix(ch.heading) && (
+                                  <span
+                                    className={`max-w-[115px] truncate text-[10px] font-medium ${
+                                      isCurrent ? 'text-indigo-100' : 'text-slate-500'
+                                    }`}
+                                  >
+                                    · {stripChapterHeadingPrefix(ch.heading)}
+                                  </span>
+                                )}
                                 <span
                                   className={`text-[10px] font-mono ${
                                     isCurrent ? 'text-indigo-100' : 'text-slate-400'
@@ -3088,11 +3199,12 @@ export const MoviesHd4kStoryTab: React.FC<MoviesHd4kStoryTabProps> = ({
                           <div className="flex flex-wrap items-center gap-2">
                             <span className="text-[11px] font-semibold text-slate-700 whitespace-nowrap">
                               {storyChapters[activeChapterIndex].chapterNumber === 1
-                                ? '★ Chương 1 (Nội dung Stories):'
-                                : `Tên Chương ${storyChapters[activeChapterIndex].chapterNumber} (sẽ đăng vào Chapters np_chapter):`}
+                                ? '★ Tên Chương 1 (Riêng cho Chương 1 · Mục lục):'
+                                : `Tên Chương ${storyChapters[activeChapterIndex].chapterNumber} (Riêng cho Chương ${storyChapters[activeChapterIndex].chapterNumber} · np_chapter):`}
                             </span>
                             <input
                               type="text"
+                              data-testid="active-chapter-heading-input"
                               value={storyChapters[activeChapterIndex].heading}
                               onChange={(e) => handleUpdateActiveChapterHeading(e.target.value)}
                               className="flex-1 min-w-[220px] px-2.5 py-1 text-xs font-semibold rounded border border-indigo-200 bg-white text-slate-800 focus:outline-hidden focus:ring-2 focus:ring-indigo-500"

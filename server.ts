@@ -891,6 +891,9 @@ async function startServer() {
           batchStartChapter: body.batchStartChapter ? Number(body.batchStartChapter) : undefined,
           batchEndChapter: body.batchEndChapter ? Number(body.batchEndChapter) : undefined,
           previousStoryContext: body.previousStoryContext ? String(body.previousStoryContext) : undefined,
+          existingChapterHeadings: Array.isArray(body.existingChapterHeadings)
+            ? body.existingChapterHeadings.map(String)
+            : undefined,
           sharedCoverImageUrl: body.sharedCoverImageUrl ? String(body.sharedCoverImageUrl) : undefined,
           existingSlug: body.existingSlug ? String(body.existingSlug) : undefined,
           language: body.language === 'vi' ? 'vi' : 'en',
@@ -938,6 +941,7 @@ async function startServer() {
           chapterNumber: Number(body.chapterNumber || 2),
           storyTitle: String(body.storyTitle || ''),
           chapterHeading: String(body.chapterHeading || ''),
+          language: body.language === 'vi' ? 'vi' : 'en',
           slug: body.slug ? String(body.slug) : undefined,
           contentHtml: String(body.contentHtml || ''),
           excerpt: body.excerpt ? String(body.excerpt) : undefined,

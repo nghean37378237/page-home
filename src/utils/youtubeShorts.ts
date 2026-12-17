@@ -13,6 +13,8 @@ export interface ExtractedYouTubeWatchMetadata {
   title: string;
   description: string;
   authorName: string;
+  isUnavailable?: boolean;
+  unavailableReason?: string;
 }
 
 const YOUTUBE_VIDEO_ID_REGEX = /^[A-Za-z0-9_-]{11}$/;
@@ -25,6 +27,15 @@ const ALLOWED_YOUTUBE_HOSTS = new Set([
 ]);
 
 const BARE_YOUTUBE_PREFIX_REGEX = /^(?:www\.|m\.)?(?:youtube\.com|youtu\.be)\//i;
+
+const YOUTUBE_GENERIC_DESCRIPTION_REGEX =
+  /^enjoy the videos and music you love,\s*upload original content,\s*and share it all with friends,\s*family,\s*and the world on youtube\.?$/i;
+
+function isGenericYouTubeDescription(text: string): boolean {
+  const cleaned = String(text || '').replace(/\s+/g, ' ').trim();
+  if (!cleaned) return true;
+  return YOUTUBE_GENERIC_DESCRIPTION_REGEX.test(cleaned);
+}
 
 /**
  * Strictly parses and validates a YouTube Shorts / YouTube Video URL.
@@ -119,8 +130,8 @@ function decodeBasicHtmlEntities(value: string): string {
 }
 
 /**
- * Extracts basic title, description, and channel name from a YouTube watch page HTML
- * as supplementary text context (never relies on unsafe evaluation).
+ * Extracts basic title, description, channel name, and playability status from a YouTube
+ * watch/shorts page HTML as supplementary text context (never relies on unsafe evaluation).
  */
 export function extractYouTubeWatchMetadataFromHtml(html: string): ExtractedYouTubeWatchMetadata {
   const source = String(html || '');
@@ -131,6 +142,36 @@ export function extractYouTubeWatchMetadataFromHtml(html: string): ExtractedYouT
   let title = '';
   let description = '';
   let authorName = '';
+  let isUnavailable = false;
+  let unavailableReason = '';
+
+  const playabilityMatch = source.match(
+    /"playabilityStatus"\s*:\s*\{\s*"status"\s*:\s*"([^"]+)"(?:[^}]*"reason"\s*:\s*"((?:[^"\\]|\\.)*)")?/
+  );
+  if (playabilityMatch?.[1]) {
+    const status = playabilityMatch[1].toUpperCase();
+    if (status === 'ERROR' || status === 'LOGIN_REQUIRED' || status === 'UNPLAYABLE') {
+      isUnavailable = true;
+      if (playabilityMatch[2]) {
+        try {
+          unavailableReason = JSON.parse(`"${playabilityMatch[2]}"`);
+        } catch {
+          unavailableReason = decodeBasicHtmlEntities(playabilityMatch[2]);
+        }
+      }
+    }
+  }
+
+  const videoDetailsTitleMatch = source.match(
+    /"videoDetails"\s*:\s*\{[^}]*"title"\s*:\s*"((?:[^"\\]|\\.)*)"/
+  );
+  if (videoDetailsTitleMatch?.[1]) {
+    try {
+      title = JSON.parse(`"${videoDetailsTitleMatch[1]}"`);
+    } catch {
+      title = decodeBasicHtmlEntities(videoDetailsTitleMatch[1]);
+    }
+  }
 
   const shortDescMatch = source.match(/"shortDescription"\s*:\s*"((?:[^"\\]|\\.)*)"/);
   if (shortDescMatch?.[1]) {
@@ -150,11 +191,16 @@ export function extractYouTubeWatchMetadataFromHtml(html: string): ExtractedYouT
     }
   }
 
-  const ogTitleMatch =
-    source.match(/<meta[^>]+property=["']og:title["'][^>]+content=["']([^"']+)["']/i) ||
-    source.match(/<meta[^>]+content=["']([^"']+)["'][^>]+property=["']og:title["']/i);
-  if (ogTitleMatch?.[1]) {
-    title = decodeBasicHtmlEntities(ogTitleMatch[1]);
+  if (!title) {
+    const ogTitleMatch =
+      source.match(/<meta[^>]+property=["']og:title["'][^>]+content=["']([^"']+)["']/i) ||
+      source.match(/<meta[^>]+content=["']([^"']+)["'][^>]+property=["']og:title["']/i);
+    if (ogTitleMatch?.[1]) {
+      const candidate = decodeBasicHtmlEntities(ogTitleMatch[1]);
+      if (candidate && !/^youtube$/i.test(candidate.trim())) {
+        title = candidate;
+      }
+    }
   }
 
   if (!description) {
@@ -162,13 +208,22 @@ export function extractYouTubeWatchMetadataFromHtml(html: string): ExtractedYouT
       source.match(/<meta[^>]+name=["']description["'][^>]+content=["']([^"']+)["']/i) ||
       source.match(/<meta[^>]+content=["']([^"']+)["'][^>]+name=["']description["']/i);
     if (metaDescMatch?.[1]) {
-      description = decodeBasicHtmlEntities(metaDescMatch[1]);
+      const candidate = decodeBasicHtmlEntities(metaDescMatch[1]);
+      if (!isGenericYouTubeDescription(candidate)) {
+        description = candidate;
+      }
     }
+  }
+
+  if (isGenericYouTubeDescription(description)) {
+    description = '';
   }
 
   return {
     title: title.trim().slice(0, 240),
     description: description.trim().slice(0, 3500),
     authorName: authorName.trim().slice(0, 120),
+    isUnavailable,
+    ...(isUnavailable && unavailableReason.trim() ? { unavailableReason: unavailableReason.trim() } : {}),
   };
 }

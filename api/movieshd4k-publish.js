@@ -1,5 +1,5 @@
 // Vercel Serverless Function for /api/movieshd4k-publish (100% Self-Contained Pure JS)
-import { GoogleGenAI, Type } from '@google/genai';
+import { GoogleGenAI } from '@google/genai';
 
 const DEFAULT_MOVIES_SITE = (process.env.MOVIESHD4K_SITE_URL || 'https://movieshd4k.com').replace(/\/+$/, '');
 const DEFAULT_MOVIES_LOGIN_URL = (
@@ -8,7 +8,8 @@ const DEFAULT_MOVIES_LOGIN_URL = (
 const DEFAULT_MOVIES_USER = process.env.MOVIESHD4K_USERNAME || 'admin';
 const DEFAULT_MOVIES_PASS = process.env.MOVIESHD4K_PASSWORD || 'Biencualo8282$$';
 
-const STORY_AI_MODEL = 'gemini-4-hydrogen'; // Free-tier Gemini model
+const STORY_AI_MODEL = 'gemini-4-hydrogen'; // Primary Free-tier Gemini Interactions API model
+const STORY_AI_BACKUP_MODEL = 'gemini-3.5-flash-lite'; // Free-tier backup model
 const SCRAPER_USER_AGENT =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36';
 
@@ -146,6 +147,159 @@ function createFreeGeminiClient() {
       },
     },
   });
+}
+
+function createHttpError(message, statusCode) {
+  const err = new Error(message);
+  err.statusCode = statusCode;
+  return err;
+}
+
+function isFatalGeminiBillingOrAuthError(err) {
+  const status = Number(err?.status || err?.statusCode || err?.code || 0);
+  const lower = String(err?.message || err || '').toLowerCase();
+  return (
+    status === 402 ||
+    status === 403 ||
+    lower.includes('prepayment credits are depleted') ||
+    lower.includes('api_key_invalid') ||
+    lower.includes('permission_denied')
+  );
+}
+
+function classifyGeminiApiError(err) {
+  const status = Number(err?.status || err?.statusCode || err?.code || 0);
+  const rawMsg = String(err?.message || err || '');
+  const lower = rawMsg.toLowerCase();
+  if (status === 402 || lower.includes('prepayment credits are depleted') || lower.includes('billing')) {
+    return createHttpError(
+      'Tài khoản Gemini API hiện đã hết hạn mức/tín dụng (lỗi 402). Vui lòng kiểm tra GEMINI_API_KEY trong Settings > Secrets rồi thử lại.',
+      402
+    );
+  }
+  if (status === 403 || lower.includes('permission_denied') || lower.includes('api_key_invalid')) {
+    return createHttpError(
+      'GEMINI_API_KEY không hợp lệ hoặc không có quyền truy cập (lỗi 403). Vui lòng kiểm tra lại trong Settings > Secrets.',
+      403
+    );
+  }
+  if (status === 429 || lower.includes('resource_exhausted') || lower.includes('quota')) {
+    return createHttpError(
+      'Gemini API đang chạm giới hạn lượt gọi tạm thời (lỗi 429). Vui lòng chờ vài giây rồi thử lại.',
+      429
+    );
+  }
+  return createHttpError(
+    `Không thể kết nối Gemini AI (${rawMsg.slice(0, 140) || 'Lỗi không xác định'}). Vui lòng thử lại.`,
+    502
+  );
+}
+
+async function runGeminiJsonInteraction(ai, { input, systemInstruction, schema }) {
+  const modelsToTry = [STORY_AI_MODEL, STORY_AI_BACKUP_MODEL];
+  let lastError = null;
+  for (const modelName of modelsToTry) {
+    try {
+      const interaction = await ai.interactions.create({
+        model: modelName,
+        input,
+        system_instruction: systemInstruction,
+        response_format: {
+          type: 'text',
+          mime_type: 'application/json',
+          schema,
+        },
+        store: false,
+      });
+      const outText = String(interaction?.output_text || '').trim();
+      if (outText) return { text: outText, model: modelName };
+      lastError = new Error(`Gemini (${modelName}) trả về nội dung trống.`);
+    } catch (err) {
+      lastError = err;
+      if (isFatalGeminiBillingOrAuthError(err)) throw err;
+    }
+  }
+  throw lastError || new Error('Gemini không phản hồi.');
+}
+
+function normalizeComparisonKey(input) {
+  return String(input || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/đ/g, 'd')
+    .replace(/Đ/g, 'd')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+}
+
+function stripChapterHeadingPrefix(rawHeading) {
+  return String(rawHeading || '')
+    .replace(/^(?:chapter|chương|part|phần)\s*\d+\s*(?:\([^)]*\))?\s*(?:[:\-–—.|]\s*)?/i, '')
+    .replace(/^\((?:main\s*story|nội\s*dung\s*chính)\)\s*(?:[:\-–—.|]\s*)?/i, '')
+    .trim();
+}
+
+const DISTINCT_EN_SUBS = [
+  'The First Spark', 'Shadows in the Hallway', 'A Quiet Warning', 'The Unspoken Clue',
+  'Behind Closed Doors', 'Cracks in the Facade', 'A Sudden Witness', 'The Forgotten Letter',
+  'Breaking the Silence', 'An Unexpected Ally', 'Crossing the Line', 'The Hidden Recording',
+  'When Masks Fall', 'The Midnight Call', 'A Hard Choice', 'No Way Back',
+  'The Room Goes Still', 'The Full Confession', 'After the Reckoning', 'A New Beginning',
+];
+
+const DISTINCT_VI_SUBS = [
+  'Khởi Đầu Biến Cố', 'Dấu Hiệu Lạ Thường', 'Lời Nhắc Nhở Âm Thầm', 'Manh Mối Bị Bỏ Quên',
+  'Bí Mật Sau Cánh Cửa', 'Vết Nứt Đầu Tiên', 'Nhân Chứng Bất Ngờ', 'Tờ Giấy Bị Giấu Kín',
+  'Phá Vỡ Sự Im Lặng', 'Đồng Minh Không Ngờ', 'Giới Hạn Bị Vượt Qua', 'Bằng Chứng Phơi Bày',
+  'Khi Lớp Mặt Nạ Rơi Xuống', 'Cuộc Gọi Lúc Nửa Đêm', 'Lựa Chọn Khó Khăn', 'Không Thể Quay Đầu',
+  'Khoảnh Khắc Đối Mặt', 'Lời Thú Nhận Muộn Màng', 'Cái Giá Phải Trả', 'Bình Yên Sau Giông Bão',
+];
+
+function normalizeAndDeduplicateChapterHeadings(chapters, { storyTitle = '', language = 'en' }) {
+  const isVi = language === 'vi';
+  const storyKey = normalizeComparisonKey(stripChapterHeadingPrefix(storyTitle));
+  const used = new Set();
+  const pool = isVi ? DISTINCT_VI_SUBS : DISTINCT_EN_SUBS;
+  return chapters.map((ch, idx) => {
+    const chNum = Math.max(1, Number(ch.chapterNumber || idx + 1));
+    const sub = stripChapterHeadingPrefix(ch.heading || '').replace(/\s+/g, ' ').trim().slice(0, 72);
+    const subKey = normalizeComparisonKey(sub);
+    let chosen =
+      sub && sub.length >= 3 && subKey !== storyKey && !used.has(subKey) && !/^(?:main story|noi dung chinh|continuation|dien bien tiep theo|where everything began|khoi nguon cau chuyen)$/i.test(subKey)
+        ? sub
+        : '';
+    if (!chosen) {
+      for (let off = 0; off < pool.length; off++) {
+        const cand = pool[(chNum - 1 + off) % pool.length];
+        const k = normalizeComparisonKey(cand);
+        if (!used.has(k) && k !== storyKey) {
+          chosen = cand;
+          break;
+        }
+      }
+      if (!chosen) chosen = isVi ? `Diễn Biến Phần ${chNum}` : `Part ${chNum}`;
+    }
+    used.add(normalizeComparisonKey(chosen));
+    return {
+      ...ch,
+      chapterNumber: chNum,
+      heading: isVi ? `Chương ${chNum}: ${chosen}` : `Chapter ${chNum}: ${chosen}`,
+    };
+  });
+}
+
+function buildDistinctChapterWpTitle({ chapterNumber, chapterHeading, storyTitle, language }) {
+  const chNum = Math.max(1, Number(chapterNumber || 2));
+  const isVi = language === 'vi' || /chương\s*\d+/i.test(chapterHeading || '');
+  const sub = stripChapterHeadingPrefix(chapterHeading || '').replace(/\s+/g, ' ').trim().slice(0, 85);
+  const subKey = normalizeComparisonKey(sub);
+  const storyKey = normalizeComparisonKey(storyTitle || '');
+  if (sub && sub.length >= 3 && subKey !== storyKey && !/^(?:main story|noi dung chinh)$/i.test(subKey)) {
+    return isVi ? `Chương ${chNum}: ${sub}` : `Chapter ${chNum}: ${sub}`;
+  }
+  const pool = isVi ? DISTINCT_VI_SUBS : DISTINCT_EN_SUBS;
+  return isVi ? `Chương ${chNum}: ${pool[(chNum - 1) % pool.length]}` : `Chapter ${chNum}: ${pool[(chNum - 1) % pool.length]}`;
 }
 
 async function attemptWpCookieLogin(loginEndpoint, siteUrl, username, password) {
@@ -1085,7 +1239,14 @@ function buildFallbackMultiChapterStory({
   const startCh = Math.max(1, Math.min(count, batchStartChapter || 1));
   const endCh = Math.max(startCh, Math.min(count, batchEndChapter || count));
   const chunkSize = Math.max(1, Math.ceil(sentences.length / count));
-  const finalTitle = title || (isVi ? 'Câu chuyện đặc biệt hôm nay' : 'A Story Worth Remembering');
+  const cleanIncoming = String(title || '').trim();
+  const stamp = new Date().toISOString().slice(5, 16).replace(/[-T:]/g, '');
+  const finalTitle =
+    cleanIncoming && !/^(?:a story worth remembering|câu chuyện đặc biệt hôm nay|chapter\s*1|chương\s*1)/i.test(cleanIncoming)
+      ? cleanIncoming
+      : isVi
+      ? `Hồ Sơ Câu Chuyện #${stamp}`
+      : `Untold Story Archive #${stamp}`;
   const baseSlug = existingSlug || slugifyStory(finalTitle) || `story-${Date.now()}`;
 
   const viArcLabels = [
@@ -1283,135 +1444,117 @@ Current assignment: Write EXACTLY ${batchTotal} connected chapters (Chapters ${b
 5. Set chapterNumber in JSON cleanly from ${batchStart} to ${batchEnd}.
 6. Style: ${styleGuide}. POV: ${povInstruction}.`;
 
+  const priorHeadingsList = Array.isArray(params.existingChapterHeadings)
+    ? params.existingChapterHeadings.map((h) => String(h || '').trim()).filter(Boolean)
+    : [];
+
+  if (!ai) {
+    throw createHttpError(
+      'Chưa cấu hình GEMINI_API_KEY trên máy chủ nên AI không thể viết truyện. Vui lòng kiểm tra Settings > Secrets.',
+      503
+    );
+  }
+
   let usedGemini = false;
+  let usedModel = STORY_AI_MODEL;
   let warning = '';
-  let generatedTitle = sourceTitle || String(params.topic || '').slice(0, 90);
-  let generatedSlug = params.existingSlug || slugifyStory(generatedTitle);
+  let generatedTitle = isContinuationBatch ? sourceTitle : '';
+  let generatedSlug = isContinuationBatch ? params.existingSlug || slugifyStory(generatedTitle) : '';
   let generatedExcerpt = '';
   let generatedTags = [];
   let chapters = [];
 
-  if (ai) {
-    try {
-      const response = await ai.models.generateContent({
-        model: STORY_AI_MODEL,
-        contents: `${promptInputText}\n\nWrite ${batchTotal} tightly linked chapters numbered strictly from Chapter ${batchStart} to Chapter ${batchEnd} (out of ${chapterCount} total chapters) in ${
-          language === 'vi' ? 'Vietnamese' : 'English'
-        }. EACH chapter MUST be ~500 words divided into 16-24 ultra-readable short paragraphs where every single paragraph is strictly 1-3 lines (15-38 words max, continuous line breaks). Return strictly valid JSON matching the schema.`,
-        config: {
-          systemInstruction,
-          responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              title: { type: Type.STRING },
-              slug: { type: Type.STRING },
-              excerpt: { type: Type.STRING },
-              tags: {
-                type: Type.ARRAY,
-                items: { type: Type.STRING },
-              },
-              chapters: {
-                type: Type.ARRAY,
-                items: {
-                  type: Type.OBJECT,
-                  properties: {
-                    chapterNumber: { type: Type.INTEGER },
-                    heading: { type: Type.STRING },
-                    summary: { type: Type.STRING },
-                    paragraphs: {
-                      type: Type.ARRAY,
-                      items: { type: Type.STRING },
-                    },
-                  },
-                  required: ['chapterNumber', 'heading', 'paragraphs'],
-                },
-              },
-            },
-            required: ['title', 'slug', 'excerpt', 'tags', 'chapters'],
-          },
-        },
-      });
+  const enhancedPrompt = [
+    promptInputText,
+    priorHeadingsList.length > 0
+      ? `Already Used Chapter Headings (NEVER repeat Chapter 1 or any heading below):\n${priorHeadingsList.join('\n')}`
+      : '',
+    `Write ${batchTotal} tightly linked chapters numbered strictly from Chapter ${batchStart} to Chapter ${batchEnd} (out of ${chapterCount} total chapters) in ${
+      language === 'vi' ? 'Vietnamese' : 'English'
+    }. Provide ONE unique overall story "title" (never starting with Chapter 1, never generic) and give EVERY chapter its OWN distinct scene-specific "heading" ("Chapter N: <unique scene title>" or "Chương N: <tên cảnh riêng>") — NEVER duplicate Chapter 1's heading across Chapters 2..${chapterCount}. Return strictly valid JSON.`,
+  ]
+    .filter(Boolean)
+    .join('\n\n');
 
-      const rawJson = (response.text || '').trim();
-      if (rawJson) {
-        const parsed = JSON.parse(rawJson);
-        if (!isContinuationBatch && parsed.title) generatedTitle = String(parsed.title).trim();
-        if (!params.existingSlug && parsed.slug) {
-          generatedSlug = slugifyStory(String(parsed.slug)) || slugifyStory(generatedTitle);
-        }
-        if (parsed.excerpt) generatedExcerpt = String(parsed.excerpt).trim();
-        if (Array.isArray(parsed.tags)) {
-          generatedTags = parsed.tags
-            .map((t) => String(t).trim())
-            .filter(Boolean)
-            .slice(0, 8);
-        }
-        if (Array.isArray(parsed.chapters) && parsed.chapters.length > 0) {
-          const baseSlug = generatedSlug || slugifyStory(generatedTitle) || `story-${Date.now()}`;
-          chapters = parsed.chapters.slice(0, batchTotal).map((ch, idx) => {
-            const chNum = batchStart + idx;
-            const isMain = chNum === 1;
-            const heading = String(
-              ch.heading ||
-                (language === 'vi'
-                  ? isMain
-                    ? 'Chương 1 (Nội dung chính)'
-                    : `Chương ${chNum}`
-                  : isMain
-                  ? 'Chapter 1 (Main Story)'
-                  : `Chapter ${chNum}`)
-            ).trim();
-            const paras = Array.isArray(ch.paragraphs)
-              ? ch.paragraphs.map((p) => String(p).trim()).filter(Boolean)
-              : [];
-            const contentHtml = buildSingleChapterHtml({
-              heading,
-              paragraphs: paras,
-              sharedCoverImageUrl: singleCoverUrl,
-              storyTitle: generatedTitle,
-            });
-            return {
-              chapterNumber: chNum,
-              heading,
-              slug: isMain ? baseSlug : `${baseSlug}-chuong-${chNum}`,
-              contentHtml,
-              excerpt: String(ch.summary || paras[0] || generatedTitle).slice(0, 160),
-              wordCount: countWords(contentHtml),
-              isMainContent: isMain,
-            };
-          });
-          usedGemini = true;
-        }
-      }
-    } catch (err) {
-      const msg = String(err?.message || err || '');
-      warning =
-        msg.includes('429') || msg.toLowerCase().includes('quota')
-          ? 'Gemini Free Tier đang chạm giới hạn lượt gọi tạm thời — đã dựng bộ chương ~500 từ/chương dự phòng để bạn chỉnh sửa ngay.'
-          : `Không gọi được Gemini Free Tier (${msg.slice(0, 120)}) — đã tạo bộ chương dự phòng.`;
+  const storySchema = {
+    type: 'object',
+    properties: {
+      title: { type: 'string' },
+      slug: { type: 'string' },
+      excerpt: { type: 'string' },
+      tags: { type: 'array', items: { type: 'string' } },
+      chapters: {
+        type: 'array',
+        items: {
+          type: 'object',
+          properties: {
+            chapterNumber: { type: 'integer' },
+            heading: { type: 'string' },
+            summary: { type: 'string' },
+            paragraphs: { type: 'array', items: { type: 'string' } },
+          },
+          required: ['chapterNumber', 'heading', 'paragraphs'],
+        },
+      },
+    },
+    required: ['title', 'slug', 'excerpt', 'tags', 'chapters'],
+  };
+
+  try {
+    const aiRes = await runGeminiJsonInteraction(ai, {
+      input: enhancedPrompt,
+      systemInstruction,
+      schema: storySchema,
+    });
+    usedModel = aiRes.model;
+    const parsed = JSON.parse(aiRes.text);
+    if (!isContinuationBatch && parsed.title) generatedTitle = String(parsed.title).trim();
+    if (!params.existingSlug && (parsed.slug || generatedTitle)) {
+      generatedSlug = slugifyStory(generatedTitle) || slugifyStory(String(parsed.slug || ''));
     }
-  } else {
-    warning =
-      'Chưa phát hiện GEMINI_API_KEY trong biến môi trường máy chủ — đã tạo bộ truyện nhiều chương (~500 từ/chương) dùng chung 1 ảnh đại diện.';
+    if (parsed.excerpt) generatedExcerpt = String(parsed.excerpt).trim();
+    if (Array.isArray(parsed.tags)) {
+      generatedTags = parsed.tags.map((t) => String(t).trim()).filter(Boolean).slice(0, 8);
+    }
+    if (Array.isArray(parsed.chapters) && parsed.chapters.length > 0) {
+      const baseSlug = generatedSlug || slugifyStory(generatedTitle) || `story-${Date.now()}`;
+      const rawChapters = parsed.chapters.slice(0, batchTotal).map((ch, idx) => {
+        const chNum = batchStart + idx;
+        const isMain = chNum === 1;
+        const heading = String(ch.heading || '').trim();
+        const paras = Array.isArray(ch.paragraphs)
+          ? ch.paragraphs.map((p) => String(p).trim()).filter(Boolean)
+          : [];
+        const contentHtml = buildSingleChapterHtml({
+          heading,
+          paragraphs: paras,
+          sharedCoverImageUrl: singleCoverUrl,
+          storyTitle: generatedTitle,
+        });
+        return {
+          chapterNumber: chNum,
+          heading,
+          slug: isMain ? baseSlug : `${baseSlug}-chuong-${chNum}`,
+          contentHtml,
+          excerpt: String(ch.summary || paras[0] || generatedTitle).slice(0, 160),
+          wordCount: countWords(contentHtml),
+          isMainContent: isMain,
+        };
+      });
+      const priorStubs = priorHeadingsList.map((h, i) => ({ chapterNumber: i + 1, heading: h, isStub: true }));
+      const deduped = normalizeAndDeduplicateChapterHeadings(
+        [...priorStubs, ...rawChapters.map((c) => ({ ...c, isStub: false }))],
+        { storyTitle: generatedTitle, language }
+      ).filter((c) => !c.isStub);
+      chapters = rawChapters.map((c, i) => ({ ...c, heading: deduped[i]?.heading || c.heading }));
+      usedGemini = true;
+    }
+  } catch (err) {
+    throw classifyGeminiApiError(err);
   }
 
   if (chapters.length === 0) {
-    const fallback = buildFallbackMultiChapterStory({
-      title: generatedTitle,
-      sourceText: sourceText || params.topic,
-      language,
-      chapterCount,
-      batchStartChapter: batchStart,
-      batchEndChapter: batchEnd,
-      existingSlug: generatedSlug,
-      sharedCoverImageUrl: singleCoverUrl,
-    });
-    generatedTitle = fallback.title;
-    generatedSlug = fallback.slug;
-    generatedExcerpt = fallback.excerpt;
-    generatedTags = fallback.tags;
-    chapters = fallback.chapters;
+    throw createHttpError('AI chưa trả về được nội dung các chương hợp lệ. Vui lòng thử lại.', 502);
   }
 
   const totalWords = chapters.reduce((acc, c) => acc + c.wordCount, 0);
@@ -1420,7 +1563,7 @@ Current assignment: Write EXACTLY ${batchTotal} connected chapters (Chapters ${b
   return {
     ok: true,
     usedGemini,
-    model: STORY_AI_MODEL,
+    model: usedModel,
     ...(warning ? { warning } : {}),
     title: generatedTitle,
     slug: generatedSlug || slugifyStory(generatedTitle) || `story-${Date.now()}`,
@@ -1434,6 +1577,87 @@ Current assignment: Write EXACTLY ${batchTotal} connected chapters (Chapters ${b
     featuredImageUrl: singleCoverUrl,
     images: singleCoverList,
     sourceUrl: cleanSourceUrl || undefined,
+  };
+}
+
+async function generateStoryTitleWithAi(params) {
+  const language = params.language === 'vi' ? 'vi' : 'en';
+  const inputChapters = Array.isArray(params.chapters) ? params.chapters : [];
+  const plainBody =
+    inputChapters.length > 0
+      ? inputChapters.map((c, idx) => `[${c.heading || `Chapter ${c.chapterNumber || idx + 1}`}]\n${stripHtmlTags(c.contentHtml || '').slice(0, 500)}`).join('\n\n')
+      : stripHtmlTags(params.content || '').slice(0, 4500);
+  const ai = createFreeGeminiClient();
+  let finalTitle = '';
+  let finalSummary = '';
+  let usedGemini = false;
+  let warning = '';
+  let aiChapterHeadings = [];
+
+  if (ai && plainBody) {
+    try {
+      const res = await runGeminiJsonInteraction(ai, {
+        input: `${plainBody}\n\nWrite a 2-3 sentence "summary", a unique complete overall story "title" (never starting with Chapter 1), matching "slug", and distinct per-chapter "chapterHeadings" in ${language === 'vi' ? 'Vietnamese' : 'English'}.`,
+        systemInstruction:
+          language === 'vi'
+            ? 'Đặt 1 tiêu đề tổng truyện hoàn chỉnh, tóm tắt 2–3 câu và đặt tên riêng khác nhau cho từng chương (không lặp lại tiêu đề Chương 1).'
+            : 'Write one complete overall story headline, a 2-3 sentence summary, and distinct per-chapter headings (never repeating Chapter 1 across other chapters).',
+        schema: {
+          type: 'object',
+          properties: {
+            summary: { type: 'string' },
+            title: { type: 'string' },
+            slug: { type: 'string' },
+            chapterHeadings: {
+              type: 'array',
+              items: {
+                type: 'object',
+                properties: {
+                  chapterNumber: { type: 'integer' },
+                  heading: { type: 'string' },
+                },
+                required: ['chapterNumber', 'heading'],
+              },
+            },
+          },
+          required: ['summary', 'title', 'slug'],
+        },
+      });
+      const parsed = JSON.parse(res.text);
+      if (parsed.title) finalTitle = String(parsed.title).trim();
+      if (parsed.summary) finalSummary = String(parsed.summary).trim();
+      if (Array.isArray(parsed.chapterHeadings)) aiChapterHeadings = parsed.chapterHeadings;
+      usedGemini = Boolean(finalTitle);
+    } catch (err) {
+      warning = classifyGeminiApiError(err).message;
+    }
+  }
+
+  if (!finalTitle) {
+    const stamp = new Date().toISOString().slice(5, 16).replace(/[-T:]/g, '');
+    finalTitle = String(params.topic || '').trim().slice(0, 95) || (language === 'vi' ? `Hồ Sơ Câu Chuyện #${stamp}` : `Untold Story Archive #${stamp}`);
+  }
+  const aiMap = new Map(aiChapterHeadings.map((h) => [Number(h.chapterNumber), String(h.heading || '').trim()]));
+  const normalizedChapterHeadings =
+    inputChapters.length > 0
+      ? normalizeAndDeduplicateChapterHeadings(
+          inputChapters.map((ch, idx) => ({
+            chapterNumber: Number(ch.chapterNumber || idx + 1),
+            heading: aiMap.get(Number(ch.chapterNumber || idx + 1)) || String(ch.heading || ''),
+          })),
+          { storyTitle: finalTitle, language }
+        ).map((c) => ({ chapterNumber: c.chapterNumber, heading: c.heading }))
+      : undefined;
+
+  return {
+    ok: true,
+    usedGemini,
+    ...(warning ? { warning } : {}),
+    title: finalTitle,
+    slug: slugifyStory(finalTitle) || `story-${Date.now()}`,
+    summary: finalSummary || finalTitle,
+    excerpt: finalSummary || finalTitle,
+    ...(normalizedChapterHeadings ? { chapterHeadings: normalizedChapterHeadings } : {}),
   };
 }
 
@@ -1483,9 +1707,12 @@ async function publishLinkedNpChapterOnMoviesHd4k(params) {
     throw new Error(`Không mở được trình tạo chương (np_chapter) trên ${DEFAULT_MOVIES_SITE}.`);
   }
 
-  const chapterFullTitle = String(params.chapterHeading || '').trim()
-    ? String(params.chapterHeading).trim()
-    : `${String(params.storyTitle || '').trim()} - Chương ${params.chapterNumber}`;
+  const chapterFullTitle = buildDistinctChapterWpTitle({
+    chapterNumber: params.chapterNumber,
+    chapterHeading: params.chapterHeading,
+    storyTitle: params.storyTitle,
+    language: params.language,
+  });
 
   const wpStatus = params.status === 'draft' ? 'draft' : 'publish';
   const form = new URLSearchParams({
@@ -2054,6 +2281,19 @@ export default async function handler(req, res) {
         return res.status(200).json({ ok: true, images: imgs });
       }
 
+      if (action === 'generate_title' || action === 'summarize_and_title') {
+        const titled = await generateStoryTitleWithAi({
+          content: body.content ? String(body.content) : '',
+          chapters: Array.isArray(body.chapters) ? body.chapters : undefined,
+          topic: body.topic ? String(body.topic) : '',
+          videoPlotSummary: body.videoPlotSummary ? String(body.videoPlotSummary) : '',
+          videoTitle: body.videoTitle ? String(body.videoTitle) : '',
+          currentTitle: body.currentTitle ? String(body.currentTitle) : '',
+          language: body.language === 'vi' ? 'vi' : 'en',
+        });
+        return res.status(200).json(titled);
+      }
+
       if (action === 'ai_story' || action === 'ai_write') {
         const story = await generateStoryArticleWithAi({
           topic: String(body.topic || body.title || ''),
@@ -2065,6 +2305,9 @@ export default async function handler(req, res) {
           batchStartChapter: body.batchStartChapter ? Number(body.batchStartChapter) : undefined,
           batchEndChapter: body.batchEndChapter ? Number(body.batchEndChapter) : undefined,
           previousStoryContext: body.previousStoryContext ? String(body.previousStoryContext) : undefined,
+          existingChapterHeadings: Array.isArray(body.existingChapterHeadings)
+            ? body.existingChapterHeadings.map(String)
+            : undefined,
           sharedCoverImageUrl: body.sharedCoverImageUrl ? String(body.sharedCoverImageUrl) : undefined,
           existingSlug: body.existingSlug ? String(body.existingSlug) : undefined,
           language: body.language === 'vi' ? 'vi' : 'en',
@@ -2109,6 +2352,7 @@ export default async function handler(req, res) {
           chapterNumber: Number(body.chapterNumber || 2),
           storyTitle: String(body.storyTitle || ''),
           chapterHeading: String(body.chapterHeading || ''),
+          language: body.language === 'vi' ? 'vi' : 'en',
           slug: body.slug ? String(body.slug) : undefined,
           contentHtml: String(body.contentHtml || ''),
           excerpt: body.excerpt ? String(body.excerpt) : undefined,
@@ -2167,7 +2411,8 @@ export default async function handler(req, res) {
 
     return res.status(405).json({ ok: false, error: 'Method Not Allowed' });
   } catch (err) {
-    return res.status(500).json({
+    const status = typeof err?.statusCode === 'number' ? err.statusCode : 500;
+    return res.status(status).json({
       ok: false,
       error: err?.message || 'Lỗi máy chủ khi kết nối movieshd4k.com',
     });

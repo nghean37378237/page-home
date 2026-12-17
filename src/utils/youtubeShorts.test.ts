@@ -81,4 +81,25 @@ test('extracts watch page title, description, and author safely', () => {
   assert.equal(meta.title, "The Quiet Janitor's Secret & Legacy");
   assert.equal(meta.authorName, 'Story Shorts HQ');
   assert.equal(meta.description, 'He worked for 20 years in silence.\nThen the envelope opened.');
+  assert.equal(meta.isUnavailable, false);
+});
+
+test('detects unavailable YouTube videos and strips default homepage meta description', () => {
+  const unavailableHtml = `
+    <html>
+      <head>
+        <meta name="description" content="Enjoy the videos and music you love, upload original content, and share it all with friends, family, and the world on YouTube." />
+      </head>
+      <body>
+        <script>
+          var ytInitialPlayerResponse = {"playabilityStatus":{"status":"ERROR","reason":"This video is unavailable"}};
+        </script>
+      </body>
+    </html>
+  `;
+  const meta = extractYouTubeWatchMetadataFromHtml(unavailableHtml);
+  assert.equal(meta.isUnavailable, true);
+  assert.equal(meta.unavailableReason, 'This video is unavailable');
+  assert.equal(meta.description, '');
+  assert.equal(meta.title, '');
 });
