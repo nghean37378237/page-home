@@ -1,4 +1,9 @@
-import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
+import {
+  DEFAULT_GEMINI_TEXT_MODELS,
+  classifyGeminiApiError,
+  createServerGeminiClient,
+  runGeminiJsonInteraction,
+} from './geminiClient';
 import {
   buildPinterestSearchQueries,
   getCanonicalImageDedupKey,
@@ -2959,16 +2964,11 @@ export async function enrichArticleContextWithGemini(
         .join(' | ')
     : '';
 
-  const apiKey = (process.env.GEMINI_API_KEY || '').trim();
+  const ai = createServerGeminiClient();
   let nextProfile: ArticleContextProfile = { ...baseProfile };
 
-  if (apiKey && apiKey !== 'MY_GEMINI_API_KEY') {
+  if (ai) {
     try {
-      const ai = new GoogleGenAI({
-        apiKey,
-        httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
-      });
-
       const titleStr = String(opts.title || '').trim().slice(0, 220);
       const bodyStr = String(opts.articleText || '')
         .replace(/<figure[\s\S]*?<\/figure>/gi, ' ')
@@ -2998,31 +2998,24 @@ export async function enrichArticleContextWithGemini(
           .filter(Boolean)
           .join('\n\n');
 
-        const aiPromise = ai.models.generateContent({
-          model: 'gemini-4-hydrogen',
-          contents: prompt,
-          config: {
-            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-            responseMimeType: 'application/json',
-            responseSchema: {
-              type: Type.OBJECT,
-              properties: {
-                primaryPerson: { type: Type.STRING },
-                secondaryPerson: { type: Type.STRING },
-                supportingPeople: { type: Type.ARRAY, items: { type: Type.STRING } },
-                characterOrRole: { type: Type.STRING },
-                projectOrMovie: { type: Type.STRING },
-                visualSearchQueries: { type: Type.ARRAY, items: { type: Type.STRING } },
-              },
-              required: ['primaryPerson', 'visualSearchQueries'],
+        const resp = await runGeminiJsonInteraction(ai, {
+          input: prompt,
+          models: DEFAULT_GEMINI_TEXT_MODELS,
+          thinkingLevel: 'low',
+          timeoutMs: 4500,
+          schema: {
+            type: 'object',
+            properties: {
+              primaryPerson: { type: 'string' },
+              secondaryPerson: { type: 'string' },
+              supportingPeople: { type: 'array', items: { type: 'string' } },
+              characterOrRole: { type: 'string' },
+              projectOrMovie: { type: 'string' },
+              visualSearchQueries: { type: 'array', items: { type: 'string' } },
             },
+            required: ['primaryPerson', 'visualSearchQueries'],
           },
-        });
-
-        const timeoutPromise = new Promise<null>((resolve) =>
-          setTimeout(() => resolve(null), 4500)
-        );
-        const resp = await Promise.race([aiPromise, timeoutPromise]);
+        }).catch(() => null);
         if (resp && resp.text) {
           const parsed = JSON.parse(resp.text);
           const aiPrimary = String(parsed.primaryPerson || '').trim();
@@ -3773,10 +3766,12 @@ export async function searchImagesByReferenceFace(params: {
     throw new Error('Dữ liệu ảnh mẫu không hợp lệ hoặc bị trống.');
   }
 
-  const ai = new GoogleGenAI({
-    apiKey,
-    httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
-  });
+  const ai = createServerGeminiClient();
+  if (!ai) {
+    throw new Error(
+      'Chưa cấu hình GEMINI_API_KEY trên máy chủ. Hãy kiểm tra Settings > Secrets để dùng tính năng tìm ảnh theo khuôn mặt.'
+    );
+  }
 
   const cleanTitle = String(params.articleTitle || '').trim().slice(0, 220);
   const cleanBody = String(params.articleText || '')
@@ -3804,43 +3799,45 @@ export async function searchImagesByReferenceFace(params: {
     .filter(Boolean)
     .join('\n\n');
 
-  const response = await ai.models.generateContent({
-    model: 'gemini-4-hydrogen',
-    contents: {
-      parts: [
+  let response: { text: string; model: string };
+  try {
+    response = await runGeminiJsonInteraction(ai, {
+      input: [
         {
-          inlineData: {
-            mimeType,
-            data: base64Body,
-          },
+          type: 'image',
+          mime_type: mimeType,
+          data: base64Body,
         },
-        { text: promptText },
+        {
+          type: 'text',
+          text: promptText,
+        },
       ],
-    },
-    config: {
-      thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-      responseMimeType: 'application/json',
-      responseSchema: {
-        type: Type.OBJECT,
+      models: DEFAULT_GEMINI_TEXT_MODELS,
+      thinkingLevel: 'low',
+      schema: {
+        type: 'object',
         properties: {
-          primaryPerson: { type: Type.STRING },
-          secondaryPerson: { type: Type.STRING },
-          supportingPeople: { type: Type.ARRAY, items: { type: Type.STRING } },
-          lookalikeCelebrities: { type: Type.ARRAY, items: { type: Type.STRING } },
-          characterOrRole: { type: Type.STRING },
-          projectOrMovie: { type: Type.STRING },
-          eraOrAgeCue: { type: Type.STRING },
-          outfitKeywords: { type: Type.ARRAY, items: { type: Type.STRING } },
-          locationKeywords: { type: Type.ARRAY, items: { type: Type.STRING } },
-          faceDescription: { type: Type.STRING },
-          confidence: { type: Type.STRING },
-          isPublicFigure: { type: Type.BOOLEAN },
-          visualSearchQueries: { type: Type.ARRAY, items: { type: Type.STRING } },
+          primaryPerson: { type: 'string' },
+          secondaryPerson: { type: 'string' },
+          supportingPeople: { type: 'array', items: { type: 'string' } },
+          lookalikeCelebrities: { type: 'array', items: { type: 'string' } },
+          characterOrRole: { type: 'string' },
+          projectOrMovie: { type: 'string' },
+          eraOrAgeCue: { type: 'string' },
+          outfitKeywords: { type: 'array', items: { type: 'string' } },
+          locationKeywords: { type: 'array', items: { type: 'string' } },
+          faceDescription: { type: 'string' },
+          confidence: { type: 'string' },
+          isPublicFigure: { type: 'boolean' },
+          visualSearchQueries: { type: 'array', items: { type: 'string' } },
         },
         required: ['faceDescription', 'confidence', 'isPublicFigure', 'visualSearchQueries'],
       },
-    },
-  });
+    });
+  } catch (err) {
+    throw classifyGeminiApiError(err);
+  }
 
   if (!response.text) {
     throw new Error('Gemini không trả về kết quả nhận diện khuôn mặt. Vui lòng thử lại.');

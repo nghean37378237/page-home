@@ -1557,33 +1557,35 @@ async function enrichArticleContextWithGemini(baseProfile, opts = {}) {
           .filter(Boolean)
           .join('\n\n');
 
-        const aiPromise = ai.models.generateContent({
-          model: 'gemini-4-hydrogen',
-          contents: prompt,
-          config: {
-            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-            responseMimeType: 'application/json',
-            responseSchema: {
-              type: Type.OBJECT,
+        const aiPromise = ai.interactions.create({
+          model: 'gemini-helium',
+          input: prompt,
+          generation_config: { thinking_level: 'low' },
+          response_format: {
+            type: 'text',
+            mime_type: 'application/json',
+            schema: {
+              type: 'object',
               properties: {
-                primaryPerson: { type: Type.STRING },
-                secondaryPerson: { type: Type.STRING },
-                supportingPeople: { type: Type.ARRAY, items: { type: Type.STRING } },
-                characterOrRole: { type: Type.STRING },
-                projectOrMovie: { type: Type.STRING },
-                visualSearchQueries: { type: Type.ARRAY, items: { type: Type.STRING } },
+                primaryPerson: { type: 'string' },
+                secondaryPerson: { type: 'string' },
+                supportingPeople: { type: 'array', items: { type: 'string' } },
+                characterOrRole: { type: 'string' },
+                projectOrMovie: { type: 'string' },
+                visualSearchQueries: { type: 'array', items: { type: 'string' } },
               },
               required: ['primaryPerson', 'visualSearchQueries'],
             },
           },
+          store: false,
         });
 
         const timeoutPromise = new Promise((resolve) =>
           setTimeout(() => resolve(null), 4500)
         );
         const resp = await Promise.race([aiPromise, timeoutPromise]);
-        if (resp && resp.text) {
-          const parsed = JSON.parse(resp.text);
+        if (resp && resp.output_text) {
+          const parsed = JSON.parse(resp.output_text);
           const aiPrimary = String(parsed.primaryPerson || '').trim();
           const aiSecondary = String(parsed.secondaryPerson || '').trim();
           const aiChar = String(parsed.characterOrRole || '').trim();

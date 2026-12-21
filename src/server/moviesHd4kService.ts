@@ -3,7 +3,15 @@ import { promisify } from 'node:util';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { GoogleGenAI } from '@google/genai';
+import {
+  GEMINI_PRIMARY_TEXT_MODEL,
+  GEMINI_SECONDARY_TEXT_MODEL,
+  GEMINI_FALLBACK_TEXT_MODEL,
+  createServerGeminiClient as createFreeGeminiClient,
+  classifyGeminiApiError,
+  isFatalGeminiBillingOrAuthError,
+  runGeminiJsonInteraction,
+} from './geminiClient';
 import {
   scrapeWebArticleForSeoRewrite,
   searchExternalRelatedImages,
@@ -53,8 +61,9 @@ const DEFAULT_MOVIES_LOGIN_URL =
 const DEFAULT_MOVIES_USER = process.env.MOVIESHD4K_USERNAME || 'admin';
 const DEFAULT_MOVIES_PASS = process.env.MOVIESHD4K_PASSWORD || 'Biencualo8282$$';
 
-const STORY_AI_MODEL = 'gemini-4-hydrogen'; // Primary Free-tier Gemini Interactions API model
-const STORY_AI_BACKUP_MODEL = 'gemini-3.5-flash-lite'; // Free-tier backup model if primary hits transient error
+const STORY_AI_MODEL = GEMINI_PRIMARY_TEXT_MODEL; // Primary Gemini Interactions API model (gemini-helium)
+const STORY_AI_BACKUP_MODEL = GEMINI_SECONDARY_TEXT_MODEL; // Secondary backup (gemini-4-hydrogen)
+const STORY_AI_TERTIARY_MODEL = GEMINI_FALLBACK_TEXT_MODEL; // Tertiary backup (gemini-3.5-flash-lite)
 
 interface MoviesWpAuthSession {
   cookieHeader: string;
@@ -116,109 +125,8 @@ function slugifyStory(input: string): string {
     .slice(0, 85);
 }
 
-function createFreeGeminiClient(): GoogleGenAI | null {
-  const apiKey = (process.env.GEMINI_API_KEY || '').trim();
-  if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
-    return null;
-  }
-  return new GoogleGenAI({
-    apiKey,
-    httpOptions: {
-      headers: {
-        'User-Agent': 'aistudio-build',
-      },
-    },
-  });
-}
-
-function classifyGeminiApiError(err: any): Error & { statusCode?: number } {
-  const status = Number(err?.status || err?.statusCode || err?.code || 0);
-  const rawMsg = String(err?.message || err || '');
-  const lower = rawMsg.toLowerCase();
-
-  if (status === 402 || lower.includes('prepayment credits are depleted') || lower.includes('billing')) {
-    return createHttpError(
-      'Tài khoản Gemini API hiện đã hết hạn mức/tín dụng (lỗi 402). Vui lòng kiểm tra hoặc cập nhật GEMINI_API_KEY trong phần Settings > Secrets rồi thử lại — hệ thống sẽ không tự sinh văn mẫu lặp lại.',
-      402
-    );
-  }
-  if (
-    status === 403 ||
-    lower.includes('permission_denied') ||
-    lower.includes('api_key_invalid') ||
-    lower.includes('invalid api key')
-  ) {
-    return createHttpError(
-      'GEMINI_API_KEY không hợp lệ hoặc không có quyền truy cập (lỗi 403). Vui lòng kiểm tra lại API key trong Settings > Secrets.',
-      403
-    );
-  }
-  if (status === 429 || lower.includes('resource_exhausted') || lower.includes('quota') || lower.includes('rate limit')) {
-    return createHttpError(
-      'Gemini API đang chạm giới hạn lượt gọi tạm thời (lỗi 429). Vui lòng chờ vài giây rồi thử lại.',
-      429
-    );
-  }
-  return createHttpError(
-    `Không thể kết nối Gemini AI (${rawMsg.slice(0, 140) || 'Lỗi không xác định'}). Vui lòng thử lại.`,
-    502
-  );
-}
-
-function isFatalGeminiBillingOrAuthError(err: any): boolean {
-  const status = Number(err?.status || err?.statusCode || err?.code || 0);
-  const lower = String(err?.message || err || '').toLowerCase();
-  return (
-    status === 402 ||
-    status === 403 ||
-    lower.includes('prepayment credits are depleted') ||
-    lower.includes('api_key_invalid') ||
-    lower.includes('permission_denied')
-  );
-}
-
-async function runGeminiJsonInteraction(
-  ai: GoogleGenAI,
-  params: {
-    input: string | any[];
-    systemInstruction: string;
-    schema: Record<string, any>;
-    models?: string[];
-  }
-): Promise<{ text: string; model: string }> {
-  const modelsToTry = params.models && params.models.length > 0
-    ? params.models
-    : [STORY_AI_MODEL, STORY_AI_BACKUP_MODEL];
-  let lastError: any = null;
-
-  for (const modelName of modelsToTry) {
-    try {
-      const interaction: any = await ai.interactions.create({
-        model: modelName,
-        input: params.input as any,
-        system_instruction: params.systemInstruction,
-        response_format: {
-          type: 'text',
-          mime_type: 'application/json',
-          schema: params.schema,
-        } as any,
-        store: false,
-      });
-      const outText = String(interaction?.output_text || '').trim();
-      if (outText) {
-        return { text: outText, model: modelName };
-      }
-      lastError = new Error(`Gemini (${modelName}) trả về nội dung trống.`);
-    } catch (err: any) {
-      lastError = err;
-      if (isFatalGeminiBillingOrAuthError(err)) {
-        throw err;
-      }
-    }
-  }
-
-  throw lastError || new Error('Gemini không phản hồi.');
-}
+// Gemini client, error classification, and Interactions runner are shared via ./geminiClient.ts
+void STORY_AI_TERTIARY_MODEL;
 
 async function attemptWpCookieLogin(
   loginEndpoint: string,

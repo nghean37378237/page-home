@@ -26,6 +26,8 @@ import {
   FolderPlus,
   UserCheck,
   ChevronDown,
+  ChevronUp,
+  GripVertical,
   CheckCircle2,
   X,
   Clock,
@@ -55,6 +57,14 @@ import {
   sanitizeGroupSharedNote,
   getGroupMatchKey,
 } from '../utils/groupSharedNoteHelper';
+import {
+  normalizeGroupOrderKey,
+  sortGroupsByDisplayOrder,
+  reorderGroupDisplayOrder,
+  moveGroupByDirection,
+  areGroupOrdersEqual,
+  buildFullOrderedGroupKeys,
+} from '../utils/groupOrderHelper';
 
 interface GroupManagementTableProps {
   records: GroupRecord[];
@@ -80,6 +90,8 @@ interface GroupManagementTableProps {
   onEditRecord?: (record: GroupRecord) => void;
   onClearAllRecords?: () => Promise<void>;
   onRefreshRecords?: () => Promise<void>;
+  groupDisplayOrder?: string[];
+  onSaveGroupDisplayOrder?: (nextOrder: string[]) => Promise<void> | void;
 }
 
 export const GroupManagementTable: React.FC<GroupManagementTableProps> = ({
@@ -100,6 +112,8 @@ export const GroupManagementTable: React.FC<GroupManagementTableProps> = ({
   onEditRecord,
   onClearAllRecords,
   onRefreshRecords,
+  groupDisplayOrder = [],
+  onSaveGroupDisplayOrder,
 }) => {
   const isAdmin = currentUser.role === 'admin';
   const myStaffNameLower = (currentUser.name || '').trim().toLowerCase();
@@ -716,11 +730,42 @@ export const GroupManagementTable: React.FC<GroupManagementTableProps> = ({
     });
   }, [scopedRecords, searchQuery, selectedStaffFilter, selectedNoteFilter, selectedJoinStatusFilter, selectedAdminReportFilter, selectedInteractionFilter, highlightedOnly, hasNoteOnly, isAdmin, viaMapByUid]);
 
-  // Grouped structure by groupId or groupName
+  // Admin Drag-and-Drop Group Reordering State
+  const [draggingGroupKey, setDraggingGroupKey] = useState<string | null>(null);
+  const [dropTarget, setDropTarget] = useState<{
+    groupKey: string;
+    position: 'before' | 'after';
+  } | null>(null);
+  const [isSavingGroupOrder, setIsSavingGroupOrder] = useState<boolean>(false);
+
+  const canAdminReorderGroups = isAdmin && Boolean(onSaveGroupDisplayOrder);
+
+  // All distinct groups across full records (so reordering while filtered preserves hidden groups)
+  const allKnownGroups = useMemo(() => {
+    const map = new Map<string, { groupId: string; groupName: string }>();
+    records.forEach((r) => {
+      const key = normalizeGroupOrderKey({ groupId: r.groupId, groupName: r.groupName });
+      if (!map.has(key)) {
+        map.set(key, {
+          groupId: r.groupId || r.groupName || key,
+          groupName: r.groupName || 'Nhóm Chưa Đặt Tên',
+        });
+      }
+    });
+    return Array.from(map.values());
+  }, [records]);
+
+  // Flat records ordered consistently with Admin's saved group order
+  const orderedFilteredRecords = useMemo(() => {
+    return sortGroupsByDisplayOrder(filteredRecords, groupDisplayOrder);
+  }, [filteredRecords, groupDisplayOrder]);
+
+  // Grouped structure by groupId or groupName, sorted by Admin's custom display order
   const groupedData = useMemo(() => {
     const map = new Map<
       string,
       {
+        orderKey: string;
         groupId: string;
         groupName: string;
         groupLink: string;
@@ -730,21 +775,58 @@ export const GroupManagementTable: React.FC<GroupManagementTableProps> = ({
     >();
 
     filteredRecords.forEach((r) => {
-      const key = r.groupId || r.groupName || 'unknown-group';
-      if (!map.has(key)) {
-        map.set(key, {
-          groupId: r.groupId || key,
+      const orderKey = normalizeGroupOrderKey({ groupId: r.groupId, groupName: r.groupName });
+      if (!map.has(orderKey)) {
+        map.set(orderKey, {
+          orderKey,
+          groupId: r.groupId || r.groupName || orderKey,
           groupName: r.groupName || 'Nhóm Chưa Đặt Tên',
           groupLink: r.groupLink || '',
           staffName: r.staffName || '',
           rows: [],
         });
       }
-      map.get(key)!.rows.push(r);
+      map.get(orderKey)!.rows.push(r);
     });
 
-    return Array.from(map.values());
-  }, [filteredRecords]);
+    return sortGroupsByDisplayOrder(Array.from(map.values()), groupDisplayOrder);
+  }, [filteredRecords, groupDisplayOrder]);
+
+  const handleCommitGroupOrder = async (nextOrder: string[], toastLabel?: string) => {
+    if (!canAdminReorderGroups || !onSaveGroupDisplayOrder) return;
+    const currentFullOrder = buildFullOrderedGroupKeys(allKnownGroups, groupDisplayOrder);
+    if (areGroupOrdersEqual(nextOrder, currentFullOrder)) return;
+
+    setIsSavingGroupOrder(true);
+    try {
+      await onSaveGroupDisplayOrder(nextOrder);
+      setStaffActionToast(toastLabel || '✅ Đã lưu thứ tự nhóm mới lên Cloud!');
+      setTimeout(() => setStaffActionToast(null), 2600);
+    } catch (err) {
+      console.error('[GroupManagementTable] Lỗi lưu thứ tự nhóm:', err);
+      setStaffActionToast('⚠️ Không thể lưu thứ tự nhóm. Vui lòng thử lại.');
+      setTimeout(() => setStaffActionToast(null), 3000);
+    } finally {
+      setIsSavingGroupOrder(false);
+    }
+  };
+
+  const handleMoveGroupStep = (groupOrderKey: string, groupName: string, direction: 'up' | 'down') => {
+    if (!canAdminReorderGroups) return;
+    const nextOrder = moveGroupByDirection({
+      allGroups: allKnownGroups,
+      visibleGroups: groupedData,
+      currentOrder: groupDisplayOrder,
+      groupKey: groupOrderKey,
+      direction,
+    });
+    void handleCommitGroupOrder(
+      nextOrder,
+      direction === 'up'
+        ? `⬆️ Đã đẩy nhóm "${groupName}" lên trên và lưu thứ tự!`
+        : `⬇️ Đã đẩy nhóm "${groupName}" xuống dưới và lưu thứ tự!`
+    );
+  };
 
   // Computed selection values
   const isAllSelected = useMemo(() => {
@@ -1593,7 +1675,7 @@ export const GroupManagementTable: React.FC<GroupManagementTableProps> = ({
             {/* Export Excel */}
             <button
               type="button"
-              onClick={() => exportGroupToXLSX(filteredRecords)}
+              onClick={() => exportGroupToXLSX(orderedFilteredRecords)}
               className="inline-flex items-center space-x-1 px-3 py-2 bg-white hover:bg-slate-50 text-emerald-700 rounded-xl text-xs font-semibold border border-slate-300 transition-colors shadow-2xs cursor-pointer"
               title="Xuất bảng Group hiện tại ra Excel (.xlsx)"
             >
@@ -2255,6 +2337,15 @@ export const GroupManagementTable: React.FC<GroupManagementTableProps> = ({
               <span>Bảng Chi Tiết</span>
             </button>
           </div>
+          {canAdminReorderGroups && viewMode === 'grouped' && groupedData.length > 1 && (
+            <span
+              className="inline-flex items-center space-x-1 px-2.5 py-1 rounded-lg bg-indigo-50 text-indigo-700 border border-indigo-200 text-[11px] font-bold"
+              title="Admin có thể kéo thả biểu tượng 6 chấm ở đầu mỗi nhóm hoặc bấm mũi tên lên/xuống để sắp xếp thứ tự nhóm"
+            >
+              <GripVertical className="w-3.5 h-3.5 text-indigo-500 shrink-0" />
+              <span>{isSavingGroupOrder ? 'Đang lưu thứ tự...' : 'Admin: Kéo thả sắp xếp nhóm'}</span>
+            </span>
+          )}
         </div>
       </div>
 
@@ -2525,11 +2616,116 @@ export const GroupManagementTable: React.FC<GroupManagementTableProps> = ({
               const groupInteraction = group.rows.find((r) => r.interactionStatus)?.interactionStatus || '';
               const groupInteractionDate = group.rows.find((r) => r.interactionDate)?.interactionDate || '';
 
+              const groupOrderKey = group.orderKey;
+              const isDraggingThisGroup = draggingGroupKey === groupOrderKey;
+              const isDropBefore =
+                dropTarget?.groupKey === groupOrderKey &&
+                dropTarget.position === 'before' &&
+                draggingGroupKey !== groupOrderKey;
+              const isDropAfter =
+                dropTarget?.groupKey === groupOrderKey &&
+                dropTarget.position === 'after' &&
+                draggingGroupKey !== groupOrderKey;
+
               return (
-                <div key={group.groupId || groupIdx} className="overflow-hidden">
+                <div
+                  key={group.orderKey || group.groupId || groupIdx}
+                  data-testid="group-card"
+                  data-group-key={groupOrderKey}
+                  data-group-name={group.groupName}
+                  onDragOver={(e) => {
+                    if (!canAdminReorderGroups || !draggingGroupKey || draggingGroupKey === groupOrderKey) {
+                      return;
+                    }
+                    e.preventDefault();
+                    e.dataTransfer.dropEffect = 'move';
+                    const rect = e.currentTarget.getBoundingClientRect();
+                    const position: 'before' | 'after' =
+                      e.clientY < rect.top + rect.height / 2 ? 'before' : 'after';
+                    setDropTarget((prev) =>
+                      prev && prev.groupKey === groupOrderKey && prev.position === position
+                        ? prev
+                        : { groupKey: groupOrderKey, position }
+                    );
+                  }}
+                  onDragLeave={(e) => {
+                    if (!canAdminReorderGroups) return;
+                    if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+                      setDropTarget((prev) =>
+                        prev && prev.groupKey === groupOrderKey ? null : prev
+                      );
+                    }
+                  }}
+                  onDrop={(e) => {
+                    if (!canAdminReorderGroups) return;
+                    e.preventDefault();
+                    const draggedKey =
+                      draggingGroupKey || e.dataTransfer.getData('text/plain') || '';
+                    const rect = e.currentTarget.getBoundingClientRect();
+                    const position: 'before' | 'after' =
+                      dropTarget?.groupKey === groupOrderKey
+                        ? dropTarget.position
+                        : e.clientY < rect.top + rect.height / 2
+                        ? 'before'
+                        : 'after';
+                    setDraggingGroupKey(null);
+                    setDropTarget(null);
+                    if (!draggedKey || draggedKey === groupOrderKey) return;
+                    const nextOrder = reorderGroupDisplayOrder({
+                      allGroups: allKnownGroups,
+                      currentOrder: groupDisplayOrder,
+                      draggedKey,
+                      targetKey: groupOrderKey,
+                      position,
+                    });
+                    const draggedGroup = allKnownGroups.find(
+                      (g) => normalizeGroupOrderKey(g) === draggedKey
+                    );
+                    void handleCommitGroupOrder(
+                      nextOrder,
+                      draggedGroup
+                        ? `✅ Đã chuyển nhóm "${draggedGroup.groupName}" sang vị trí mới!`
+                        : '✅ Đã lưu thứ tự nhóm mới!'
+                    );
+                  }}
+                  className={`overflow-hidden relative transition-all ${
+                    isDraggingThisGroup ? 'opacity-55 ring-2 ring-indigo-400/70 bg-indigo-50/20' : ''
+                  } ${
+                    isDropBefore ? 'border-t-4 border-t-indigo-600' : ''
+                  } ${
+                    isDropAfter ? 'border-b-4 border-b-indigo-600' : ''
+                  }`}
+                >
+                  {isDropBefore && (
+                    <div className="bg-indigo-600 text-white text-[10px] font-extrabold uppercase tracking-wider px-3 py-0.5 flex items-center justify-center">
+                      Thả nhóm vào vị trí phía trên "{group.groupName}"
+                    </div>
+                  )}
                   {/* Group Header Banner with dynamic interaction tint */}
                   <div
+                    draggable={canAdminReorderGroups}
+                    onDragStart={(e) => {
+                      if (!canAdminReorderGroups) return;
+                      const targetEl = e.target as HTMLElement | null;
+                      if (
+                        targetEl?.closest(
+                          'select, input, textarea, a, button:not([data-testid="group-drag-handle"])'
+                        )
+                      ) {
+                        e.preventDefault();
+                        return;
+                      }
+                      setDraggingGroupKey(groupOrderKey);
+                      e.dataTransfer.effectAllowed = 'move';
+                      e.dataTransfer.setData('text/plain', groupOrderKey);
+                    }}
+                    onDragEnd={() => {
+                      setDraggingGroupKey(null);
+                      setDropTarget(null);
+                    }}
                     className={`px-4 py-3 border-b flex flex-wrap items-center justify-between gap-3 transition-colors ${
+                      canAdminReorderGroups ? 'cursor-grab active:cursor-grabbing' : ''
+                    } ${
                       groupInteraction === 'Đang lên tương tác'
                         ? 'bg-gradient-to-r from-sky-50 via-cyan-50/70 to-slate-50 border-sky-200'
                         : groupInteraction === 'Có tương tác' || groupInteraction === 'Tương tác ổn'
@@ -2541,7 +2737,53 @@ export const GroupManagementTable: React.FC<GroupManagementTableProps> = ({
                         : 'bg-gradient-to-r from-red-50 via-rose-50/60 to-slate-50 border-red-100/70'
                     }`}
                   >
-                    <div className="flex items-center space-x-3">
+                    <div className="flex items-center space-x-2.5">
+                      {/* Admin Drag Handle + Quick Up/Down Controls */}
+                      {canAdminReorderGroups && (
+                        <div className="inline-flex items-center space-x-1 shrink-0">
+                          <button
+                            type="button"
+                            data-testid="group-drag-handle"
+                            aria-label={`Kéo thả sắp xếp nhóm ${group.groupName}`}
+                            title="Giữ và kéo thả để đổi vị trí nhóm này"
+                            className="inline-flex items-center space-x-0.5 px-1.5 py-1 rounded-lg bg-white/90 hover:bg-indigo-50 text-slate-500 hover:text-indigo-700 border border-slate-200 hover:border-indigo-300 shadow-2xs cursor-grab active:cursor-grabbing transition-colors"
+                          >
+                            <GripVertical className="w-3.5 h-3.5" />
+                            <span className="text-[10px] font-black tabular-nums">
+                              #{groupIdx + 1}
+                            </span>
+                          </button>
+                          <div className="flex flex-col -space-y-0.5">
+                            <button
+                              type="button"
+                              data-testid="group-move-up"
+                              disabled={groupIdx === 0 || isSavingGroupOrder}
+                              onClick={() =>
+                                handleMoveGroupStep(groupOrderKey, group.groupName, 'up')
+                              }
+                              title="Đẩy nhóm này lên trên"
+                              className="p-0.5 rounded bg-white/80 hover:bg-indigo-100 text-slate-500 hover:text-indigo-700 border border-slate-200 disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer transition-colors"
+                            >
+                              <ChevronUp className="w-3 h-3" />
+                            </button>
+                            <button
+                              type="button"
+                              data-testid="group-move-down"
+                              disabled={
+                                groupIdx === groupedData.length - 1 || isSavingGroupOrder
+                              }
+                              onClick={() =>
+                                handleMoveGroupStep(groupOrderKey, group.groupName, 'down')
+                              }
+                              title="Đẩy nhóm này xuống dưới"
+                              className="p-0.5 rounded bg-white/80 hover:bg-indigo-100 text-slate-500 hover:text-indigo-700 border border-slate-200 disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer transition-colors"
+                            >
+                              <ChevronDown className="w-3 h-3" />
+                            </button>
+                          </div>
+                        </div>
+                      )}
+
                       {/* Checkbox select all in group */}
                       <input
                         type="checkbox"
@@ -3501,7 +3743,7 @@ export const GroupManagementTable: React.FC<GroupManagementTableProps> = ({
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 font-medium">
-                {filteredRecords.map((r, idx) => {
+                {orderedFilteredRecords.map((r, idx) => {
                   const isSelected = selectedIds.has(r.id);
                   const isHighlighted = r.isHighlighted;
 

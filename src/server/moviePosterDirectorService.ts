@@ -1,4 +1,3 @@
-import { GoogleGenAI, Type } from '@google/genai';
 import {
   MoviePosterStyleId,
   PosterDirectorResult,
@@ -6,10 +5,12 @@ import {
   getMoviePosterPreset,
   sanitizePosterDirectorPayload,
 } from '../utils/moviePosterPresets';
+import {
+  DEFAULT_GEMINI_TEXT_MODELS,
+  createServerGeminiClient,
+  runGeminiJsonInteraction,
+} from './geminiClient';
 import { searchExternalRelatedImages } from './wpPublishService';
-
-const POSTER_DIRECTOR_PRIMARY_MODEL = 'gemini-4-hydrogen';
-const POSTER_DIRECTOR_FALLBACK_MODEL = 'gemini-2.5-flash';
 
 const ALLOWED_STYLE_IDS: MoviePosterStyleId[] = [
   'action_thriller',
@@ -30,19 +31,6 @@ export interface MoviePosterDirectorResponse {
   styleId: MoviePosterStyleId;
   director: PosterDirectorResult;
   images: PosterCandidateImage[];
-}
-
-function createServerGeminiClient(): GoogleGenAI | null {
-  const apiKey = (process.env.GEMINI_API_KEY || '').trim();
-  if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') return null;
-  return new GoogleGenAI({
-    apiKey,
-    httpOptions: {
-      headers: {
-        'User-Agent': 'aistudio-build',
-      },
-    },
-  });
 }
 
 export function normalizePosterStyleId(raw: unknown): MoviePosterStyleId {
@@ -107,26 +95,26 @@ Given the user's movie/series concept and visual poster style "${preset.genreLab
 - aiArtPrompt: A complete 8K Hollywood theatrical poster prompt matching the "${preset.genreLabel}" visual composition.`;
 
     const responseSchema = {
-      type: Type.OBJECT,
+      type: 'object',
       properties: {
-        topTagline: { type: Type.STRING },
-        topAccentWord: { type: Type.STRING },
-        titleTop: { type: Type.STRING },
-        titleMain: { type: Type.STRING },
-        sequelNumber: { type: Type.STRING },
-        subtitleLine: { type: Type.STRING },
+        topTagline: { type: 'string' },
+        topAccentWord: { type: 'string' },
+        titleTop: { type: 'string' },
+        titleMain: { type: 'string' },
+        sequelNumber: { type: 'string' },
+        subtitleLine: { type: 'string' },
         castNames: {
-          type: Type.ARRAY,
-          items: { type: Type.STRING },
+          type: 'array',
+          items: { type: 'string' },
         },
-        bottomTagline: { type: Type.STRING },
-        releaseLine: { type: Type.STRING },
-        networkLine: { type: Type.STRING },
+        bottomTagline: { type: 'string' },
+        releaseLine: { type: 'string' },
+        networkLine: { type: 'string' },
         imageSearchQueries: {
-          type: Type.ARRAY,
-          items: { type: Type.STRING },
+          type: 'array',
+          items: { type: 'string' },
         },
-        aiArtPrompt: { type: Type.STRING },
+        aiArtPrompt: { type: 'string' },
       },
       required: [
         'topTagline',
@@ -140,27 +128,21 @@ Given the user's movie/series concept and visual poster style "${preset.genreLab
       ],
     };
 
-    for (const modelName of [POSTER_DIRECTOR_PRIMARY_MODEL, POSTER_DIRECTOR_FALLBACK_MODEL]) {
-      try {
-        const resp = await ai.models.generateContent({
-          model: modelName,
-          contents: `Movie / Poster Concept: "${movieIdea}"\nTarget Visual Style: ${preset.name} (${preset.genreLabel})\nReturn strictly valid JSON.`,
-          config: {
-            systemInstruction,
-            responseMimeType: 'application/json',
-            responseSchema,
-          },
-        });
-        const text = (resp.text || '').trim();
-        if (text) {
-          const json = JSON.parse(text);
-          parsedDirector = sanitizePosterDirectorPayload(json, styleId, movieIdea);
-          usedGemini = true;
-          break;
-        }
-      } catch {
-        // Try fallback free model cleanly
+    try {
+      const { text } = await runGeminiJsonInteraction(ai, {
+        input: `Movie / Poster Concept: "${movieIdea}"\nTarget Visual Style: ${preset.name} (${preset.genreLabel})\nReturn strictly valid JSON.`,
+        systemInstruction,
+        schema: responseSchema,
+        models: DEFAULT_GEMINI_TEXT_MODELS,
+        thinkingLevel: 'low',
+      });
+      if (text) {
+        const json = JSON.parse(text);
+        parsedDirector = sanitizePosterDirectorPayload(json, styleId, movieIdea);
+        usedGemini = true;
       }
+    } catch {
+      // Fallback cleanly to deterministic theatrical preset below if upstream Gemini fails
     }
   }
 

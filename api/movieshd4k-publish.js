@@ -8,8 +8,8 @@ const DEFAULT_MOVIES_LOGIN_URL = (
 const DEFAULT_MOVIES_USER = process.env.MOVIESHD4K_USERNAME || 'admin';
 const DEFAULT_MOVIES_PASS = process.env.MOVIESHD4K_PASSWORD || 'Biencualo8282$$';
 
-const STORY_AI_MODEL = 'gemini-4-hydrogen'; // Primary Free-tier Gemini Interactions API model
-const STORY_AI_BACKUP_MODEL = 'gemini-3.5-flash-lite'; // Free-tier backup model
+const STORY_AI_MODEL = 'gemini-helium'; // Primary Gemini Interactions API model
+const STORY_AI_BACKUP_MODEL = 'gemini-4-hydrogen'; // Backup Gemini Interactions API model
 const SCRAPER_USER_AGENT =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36';
 

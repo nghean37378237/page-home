@@ -297,6 +297,7 @@ export interface CloudSettingsData {
   requireApproval: boolean;
   customStaffList: string[];
   deletedViaUids?: string[];
+  groupDisplayOrder?: string[];
   adminName?: string;
   adminEmail?: string;
   requireGoogleLoginOnly?: boolean;

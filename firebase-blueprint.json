@@ -96,6 +96,7 @@
         "requireApproval": { "type": "boolean" },
         "requireGoogleLoginOnly": { "type": "boolean" },
         "customStaffList": { "type": "array" },
+        "groupDisplayOrder": { "type": "array" },
         "redirectConfigJson": { "type": "string", "maxLength": 5000 },
         "targetProjectId": { "type": "string", "maxLength": 200 },
         "targetDatabaseId": { "type": "string", "maxLength": 200 },

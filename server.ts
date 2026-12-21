@@ -1,6 +1,8 @@
+import 'dotenv/config';
 import express from 'express';
 import path from 'path';
 import { createServer as createViteServer } from 'vite';
+import { isGeminiApiConfigured, GEMINI_PRIMARY_TEXT_MODEL } from './src/server/geminiClient';
 import { fetchWpStatsDashboard, fetchWpLivePanelOnly } from './src/server/wpStatsService';
 import {
   fetchWpPublishInitData,
@@ -63,7 +65,20 @@ async function startServer() {
 
   app.use(express.json({ limit: '25mb' }));
 
-  // API Route: Báo cáo Doanh Thu MGID Publisher Dashboard (https://pub.mgid.com/dashboard) - KHÓA ĐỘC QUYỀN CHỈ ADMIN XEM DUY NHẤT
+  // Safe non-secret API configuration check (booleans only)
+  app.get('/api/config-status', (_req, res) => {
+    res.json({
+      ok: true,
+      geminiConfigured: isGeminiApiConfigured(),
+      geminiPrimaryModel: GEMINI_PRIMARY_TEXT_MODEL,
+      moviesHd4kSiteConfigured: Boolean(process.env.MOVIESHD4K_SITE_URL?.trim()),
+      moviesHd4kLoginConfigured: Boolean(process.env.MOVIESHD4K_LOGIN_URL?.trim()),
+      mgidDomainConfigured: Boolean(process.env.MGID_SITE_DOMAIN?.trim()),
+      wpStatsSiteConfigured: Boolean(process.env.WP_STATS_SITE_URL?.trim()),
+    });
+  });
+
+  // API Route: Báo cáo Doanh Thu MGID Publisher Dashboard (https://pub.mgid.com/dashboard) - KHÓA ĐỘC QUYỀN CHỈ ADMIN XEM DUYẤT
   const handleMgidStatsRequest = async (req: express.Request, res: express.Response) => {
     try {
       const adminRoleHeader = String(req.headers['x-admin-role'] || req.query.role || '').toLowerCase();

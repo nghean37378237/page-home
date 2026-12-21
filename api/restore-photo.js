@@ -139,46 +139,36 @@ export default async function handler(req, res) {
     });
 
     const prompt = buildPhotoRestorationPrompt(mode);
-    const attemptPlan =
-      mode === 'ai_restore_pro'
-        ? [
-            { model: 'gemini-nano-banana-2.1', imageConfig: { aspectRatio, imageSize: '2K' } },
-            { model: 'gemini-nano-banana-2.1', imageConfig: { aspectRatio, imageSize: '2K' } },
-            { model: 'gemini-3.1-flash-lite-image', imageConfig: { aspectRatio } },
-          ]
-        : [
-            { model: 'gemini-3.1-flash-lite-image', imageConfig: { aspectRatio } },
-            { model: 'gemini-3.1-flash-lite-image', imageConfig: { aspectRatio } },
-          ];
+    const attemptPlan = [
+      { model: 'gemini-3.1-flash-lite-image' },
+      { model: 'gemini-3.1-flash-lite-image' },
+    ];
 
     let lastErrMsg = 'AI không trả về dữ liệu ảnh phục chế (có thể ảnh bị chặn bởi bộ lọc an toàn).';
     for (let i = 0; i < attemptPlan.length; i++) {
       const plan = attemptPlan[i];
       try {
-        const response = await ai.models.generateContent({
+        const interaction = await ai.interactions.create({
           model: plan.model,
-          contents: {
-            parts: [
-              { inlineData: { data: imagePayload.base64Data, mimeType: safeMime } },
-              { text: prompt },
-            ],
-          },
-          config: { imageConfig: plan.imageConfig },
+          input: [
+            { type: 'image', data: imagePayload.base64Data, mime_type: safeMime },
+            { type: 'text', text: prompt },
+          ],
+          response_format: { type: 'image', aspect_ratio: aspectRatio },
+          store: false,
         });
 
-        const parts = response.candidates?.[0]?.content?.parts ?? [];
-        for (const part of parts) {
-          if (part.inlineData?.data) {
-            const outMime = part.inlineData.mimeType || 'image/png';
-            return res.status(200).json({
-              ok: true,
-              restoredDataUrl: `data:${outMime};base64,${part.inlineData.data}`,
-              mimeType: outMime,
-              model: plan.model,
-              aspectRatio,
-              mode,
-            });
-          }
+        const outImg = interaction?.output_image;
+        if (outImg?.data) {
+          const outMime = outImg.mime_type || 'image/png';
+          return res.status(200).json({
+            ok: true,
+            restoredDataUrl: `data:${outMime};base64,${outImg.data}`,
+            mimeType: outMime,
+            model: plan.model,
+            aspectRatio,
+            mode,
+          });
         }
       } catch (err) {
         const msg = String(err?.message || err || '');

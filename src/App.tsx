@@ -132,6 +132,7 @@ import { WordPressStatsTab } from './components/WordPressStatsTab';
 import { WebPublishStudioTab } from './components/WebPublishStudioTab';
 import { MoviesHd4kStoryTab } from './components/MoviesHd4kStoryTab';
 import { getCleanBmName, parseFullVia, parseSupplementalViaInput, buildFullViaString } from './utils/helpers';
+import { sanitizeGroupDisplayOrder, areGroupOrdersEqual } from './utils/groupOrderHelper';
 import { FileSpreadsheet, KeyRound, RotateCw, Cloud, Globe, Users, Upload, Plus, Network, UserCheck, X, CheckCircle2, RefreshCw, DollarSign, ChevronLeft, ChevronRight, ChevronDown, Layers, Contact, Image as ImageIcon, BarChart3, PenTool, BookOpen } from 'lucide-react';
 
 // Helper chuẩn hóa UID để so khớp chính xác giữa Quản Lý Page và Quản Lý Full Via
@@ -340,6 +341,7 @@ export default function App() {
   });
   const [imageTasks, setImageTasks] = useState<ImageTaskItem[]>(() => getLocalImageTasksBackup());
   const [customStaffList, setCustomStaffList] = useState<string[]>([]);
+  const [groupDisplayOrder, setGroupDisplayOrder] = useState<string[]>([]);
   const [deletedViaUids, setDeletedViaUids] = useState<string[]>(() => loadLocalDeletedViaUids());
   const deletedViaUidsRef = useRef<Set<string>>(new Set(loadLocalDeletedViaUids()));
   const viasLoadedRef = useRef<boolean>(false);
@@ -555,6 +557,9 @@ export default function App() {
             });
             if (Array.isArray(cloudSettings.customStaffList)) {
               setCustomStaffList(cloudSettings.customStaffList);
+            }
+            if (Array.isArray(cloudSettings.groupDisplayOrder)) {
+              setGroupDisplayOrder(sanitizeGroupDisplayOrder(cloudSettings.groupDisplayOrder));
             }
             if (Array.isArray(cloudSettings.deletedViaUids)) {
               const mergedDeleted = Array.from(
@@ -5410,6 +5415,14 @@ export default function App() {
                         }}
                         onOpenBulkImportModal={() => setIsBulkImportGroupOpen(true)}
                         onClearAllRecords={handleClearAllGroupRecords}
+                        groupDisplayOrder={groupDisplayOrder}
+                        onSaveGroupDisplayOrder={async (nextOrder) => {
+                          if (currentUser.role !== 'admin') return;
+                          const clean = sanitizeGroupDisplayOrder(nextOrder);
+                          if (areGroupOrdersEqual(clean, groupDisplayOrder)) return;
+                          setGroupDisplayOrder(clean);
+                          await saveCloudSettings({ groupDisplayOrder: clean });
+                        }}
                         onRefreshRecords={async () => {
                           const list = await getCloudGroupRecords();
                           setGroupRecords(list || []);
@@ -5453,6 +5466,14 @@ export default function App() {
             }}
             onOpenBulkImportModal={() => setIsBulkImportGroupOpen(true)}
             onClearAllRecords={handleClearAllGroupRecords}
+            groupDisplayOrder={groupDisplayOrder}
+            onSaveGroupDisplayOrder={async (nextOrder) => {
+              if (currentUser.role !== 'admin') return;
+              const clean = sanitizeGroupDisplayOrder(nextOrder);
+              if (areGroupOrdersEqual(clean, groupDisplayOrder)) return;
+              setGroupDisplayOrder(clean);
+              await saveCloudSettings({ groupDisplayOrder: clean });
+            }}
             onRefreshRecords={async () => {
               const list = await getCloudGroupRecords();
               setGroupRecords(list || []);

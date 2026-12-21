@@ -1,4 +1,4 @@
-import { GoogleGenAI } from '@google/genai';
+import { createServerGeminiClient } from './geminiClient';
 
 export type AiRestoreMode = 'ai_restore_pro' | 'ai_restore_fast';
 export type AiRestoreAspectRatio = '1:1' | '3:4' | '4:3' | '9:16' | '16:9';
@@ -181,8 +181,8 @@ export function formatGeminiRestoreError(err: any): { status: number; message: s
 export async function restorePhotoWithGemini(
   req: RestorePhotoRequest
 ): Promise<RestorePhotoResponse> {
-  const apiKey = (process.env.GEMINI_API_KEY || '').trim();
-  if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
+  const ai = createServerGeminiClient();
+  if (!ai) {
     throw new Error(
       'Chưa cấu hình GEMINI_API_KEY trên máy chủ. Hãy chọn API key trong Settings > Secrets để dùng AI Phục Chế ảnh.'
     );
@@ -213,73 +213,49 @@ export async function restorePhotoWithGemini(
   const aspectRatio = pickClosestGeminiAspectRatio(req.naturalWidth, req.naturalHeight);
   const prompt = buildPhotoRestorationPrompt(mode);
 
-  const ai = new GoogleGenAI({
-    apiKey,
-    httpOptions: {
-      headers: {
-        'User-Agent': 'aistudio-build',
-      },
-    },
-  });
-
-  // Resilient attempt plan: retry once if Nano Banana occasionally returns empty candidate,
-  // and fall back to fast Gemini 3.1 Flash Lite Image before failing.
-  const attemptPlan: { model: string; imageConfig: { aspectRatio: AiRestoreAspectRatio; imageSize?: string } }[] =
-    mode === 'ai_restore_pro'
-      ? [
-          { model: 'gemini-nano-banana-2.1', imageConfig: { aspectRatio, imageSize: '2K' } },
-          { model: 'gemini-nano-banana-2.1', imageConfig: { aspectRatio, imageSize: '2K' } },
-          { model: 'gemini-3.1-flash-lite-image', imageConfig: { aspectRatio } },
-        ]
-      : [
-          { model: 'gemini-3.1-flash-lite-image', imageConfig: { aspectRatio } },
-          { model: 'gemini-3.1-flash-lite-image', imageConfig: { aspectRatio } },
-        ];
+  const attemptPlan: { model: string }[] = [
+    { model: 'gemini-3.1-flash-lite-image' },
+    { model: 'gemini-3.1-flash-lite-image' },
+  ];
 
   let lastError: any = null;
   for (let i = 0; i < attemptPlan.length; i++) {
     const plan = attemptPlan[i];
     try {
-      const response = await ai.models.generateContent({
+      const interaction: any = await ai.interactions.create({
         model: plan.model,
-        contents: {
-          parts: [
-            {
-              inlineData: {
-                data: imagePayload.base64Data,
-                mimeType: safeMime,
-              },
-            },
-            {
-              text: prompt,
-            },
-          ],
-        },
-        config: {
-          imageConfig: plan.imageConfig,
-        },
+        input: [
+          {
+            type: 'image',
+            data: imagePayload.base64Data,
+            mime_type: safeMime,
+          },
+          {
+            type: 'text',
+            text: prompt,
+          },
+        ],
+        response_format: {
+          type: 'image',
+          aspect_ratio: aspectRatio,
+        } as any,
+        store: false,
       });
 
-      const parts = response.candidates?.[0]?.content?.parts ?? [];
-      for (const part of parts) {
-        if (part.inlineData?.data) {
-          const outMime = part.inlineData.mimeType || 'image/png';
-          return {
-            ok: true,
-            restoredDataUrl: `data:${outMime};base64,${part.inlineData.data}`,
-            mimeType: outMime,
-            model: plan.model,
-            aspectRatio,
-            mode,
-          };
-        }
+      const outImg = interaction?.output_image;
+      if (outImg?.data) {
+        const outMime = outImg.mime_type || 'image/png';
+        return {
+          ok: true,
+          restoredDataUrl: `data:${outMime};base64,${outImg.data}`,
+          mimeType: outMime,
+          model: plan.model,
+          aspectRatio,
+          mode,
+        };
       }
 
-      const textFallback = parts
-        .map((p) => p.text)
-        .filter(Boolean)
-        .join(' ')
-        .trim();
+      const textFallback = String(interaction?.output_text || '').trim();
       lastError = new Error(
         textFallback
           ? `AI không trả về ảnh phục chế: ${textFallback.slice(0, 180)}`
