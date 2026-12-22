@@ -2003,7 +2003,7 @@ Current assignment: Write EXACTLY ${batchTotal} connected chapters (Chapters ${b
 
   if (!ai) {
     throw createHttpError(
-      'Chưa cấu hình GEMINI_API_KEY trên máy chủ nên AI không thể viết truyện. Vui lòng thiết lập API key trong Settings > Secrets.',
+      'Chưa cấu hình GEMINI_API_KEY trên máy chủ nên AI không thể viết truyện. Hãy thêm GEMINI_API_KEY trong AI Studio (Settings > Secrets) hoặc Vercel (Project Settings > Environment Variables).',
       503
     );
   }

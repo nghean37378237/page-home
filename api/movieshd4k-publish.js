@@ -10,6 +10,7 @@ const DEFAULT_MOVIES_PASS = process.env.MOVIESHD4K_PASSWORD || 'Biencualo8282$$'
 
 const STORY_AI_MODEL = 'gemini-helium'; // Primary Gemini Interactions API model
 const STORY_AI_BACKUP_MODEL = 'gemini-4-hydrogen'; // Backup Gemini Interactions API model
+const STORY_AI_FALLBACK_MODEL = 'gemini-3.5-flash-lite'; // Fast fallback Gemini Interactions API model
 const SCRAPER_USER_AGENT =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36';
 
@@ -134,9 +135,24 @@ function isJunkImageUrl(url, altText = '') {
   return false;
 }
 
+function getConfiguredServerGeminiKey() {
+  const candidates = [
+    process.env.GEMINI_API_KEY,
+    process.env.GOOGLE_API_KEY,
+    process.env.API_KEY,
+  ];
+  for (const candidate of candidates) {
+    const raw = String(candidate || '').trim();
+    if (raw && raw !== 'MY_GEMINI_API_KEY' && raw !== 'YOUR_GEMINI_API_KEY' && raw !== 'YOUR_API_KEY') {
+      return raw;
+    }
+  }
+  return '';
+}
+
 function createFreeGeminiClient() {
-  const apiKey = String(process.env.GEMINI_API_KEY || '').trim();
-  if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
+  const apiKey = getConfiguredServerGeminiKey();
+  if (!apiKey) {
     return null;
   }
   return new GoogleGenAI({
@@ -196,7 +212,7 @@ function classifyGeminiApiError(err) {
 }
 
 async function runGeminiJsonInteraction(ai, { input, systemInstruction, schema }) {
-  const modelsToTry = [STORY_AI_MODEL, STORY_AI_BACKUP_MODEL];
+  const modelsToTry = [STORY_AI_MODEL, STORY_AI_BACKUP_MODEL, STORY_AI_FALLBACK_MODEL];
   let lastError = null;
   for (const modelName of modelsToTry) {
     try {
@@ -1450,7 +1466,7 @@ Current assignment: Write EXACTLY ${batchTotal} connected chapters (Chapters ${b
 
   if (!ai) {
     throw createHttpError(
-      'Chưa cấu hình GEMINI_API_KEY trên máy chủ nên AI không thể viết truyện. Vui lòng kiểm tra Settings > Secrets.',
+      'Chưa cấu hình GEMINI_API_KEY trên máy chủ nên AI không thể viết truyện. Hãy thêm biến môi trường GEMINI_API_KEY trong Vercel (Project Settings > Environment Variables) hoặc AI Studio (Settings > Secrets) rồi deploy/tải lại.',
       503
     );
   }

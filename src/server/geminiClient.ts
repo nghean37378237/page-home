@@ -29,11 +29,23 @@ export function createGeminiHttpError(
 }
 
 export function getConfiguredGeminiApiKey(): string {
-  const raw = String(process.env.GEMINI_API_KEY || '').trim();
-  if (!raw || raw === 'MY_GEMINI_API_KEY' || raw === 'YOUR_GEMINI_API_KEY') {
-    return '';
+  const candidates = [
+    process.env.GEMINI_API_KEY,
+    process.env.GOOGLE_API_KEY,
+    process.env.API_KEY,
+  ];
+  for (const candidate of candidates) {
+    const raw = String(candidate || '').trim();
+    if (
+      raw &&
+      raw !== 'MY_GEMINI_API_KEY' &&
+      raw !== 'YOUR_GEMINI_API_KEY' &&
+      raw !== 'YOUR_API_KEY'
+    ) {
+      return raw;
+    }
   }
-  return raw;
+  return '';
 }
 
 export function isGeminiApiConfigured(): boolean {
