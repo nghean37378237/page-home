@@ -104,6 +104,7 @@ service cloud.firestore {
              (!('requestNote' in data) || (data.requestNote is string && data.requestNote.size() <= 500)) &&
              (!('adminNote' in data) || (data.adminNote is string && data.adminNote.size() <= 500)) &&
              (!('allowedTabs' in data) || (data.allowedTabs is list && data.allowedTabs.size() <= 20)) &&
+             (!('groupAccessScope' in data) || data.groupAccessScope in ['all', 'assigned_only']) &&
              (!('wpEmployeeCode' in data) || (data.wpEmployeeCode is string && data.wpEmployeeCode.size() <= 50)) &&
              (!('wpAllowedEmployeeCodes' in data) || (data.wpAllowedEmployeeCodes is list && data.wpAllowedEmployeeCodes.size() <= 50));
     }

@@ -468,6 +468,8 @@ export interface ImageTaskItem {
   updatedAt?: string;
 }
 
+export type GroupAccessScope = 'all' | 'assigned_only';
+
 export interface UserAccount {
   id: string;
   username: string; // Tên hiển thị / nhân viên
@@ -480,6 +482,7 @@ export interface UserAccount {
   requestNote?: string; // Lời nhắn xin cấp quyền
   adminNote?: string; // Ghi chú của Admin
   allowedTabs?: TabKey[]; // Danh sách Bảng/Tab được phân quyền thấy: ['fanpage', 'fullvia', ...]
+  groupAccessScope?: GroupAccessScope; // Phạm vi xem Bảng B2 Group: 'all' (tất cả nhóm) | 'assigned_only' (chỉ nhóm gán cho NV này)
 
   // Phân quyền Mã nhân viên thống kê WordPress (celeb24h.com)
   wpEmployeeCode?: string; // Mã nhân viên trên web (VD: 'M2001', 'H2000', 'H0088', 'A0005', 'A0006', 'H0082'...)

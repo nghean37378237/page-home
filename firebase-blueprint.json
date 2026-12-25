@@ -79,6 +79,7 @@
         "requestNote": { "type": "string", "maxLength": 500 },
         "adminNote": { "type": "string", "maxLength": 500 },
         "allowedTabs": { "type": "array" },
+        "groupAccessScope": { "type": "string", "enum": ["all", "assigned_only"] },
         "wpEmployeeCode": { "type": "string", "maxLength": 50 },
         "wpAllowedEmployeeCodes": { "type": "array" }
       },

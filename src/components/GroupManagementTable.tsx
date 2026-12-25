@@ -45,6 +45,7 @@ import {
   GroupInteractionStatus,
   GROUP_INTERACTION_STATUS_OPTIONS,
   FullViaItem,
+  UserAccount,
   areStaffNamesEquivalent,
   isAdminWaitingPool,
 } from '../types';
@@ -65,9 +66,15 @@ import {
   areGroupOrdersEqual,
   buildFullOrderedGroupKeys,
 } from '../utils/groupOrderHelper';
+import {
+  findMatchingAccountForUser,
+  canUserViewAllGroups,
+  scopeGroupRecordsForUser,
+} from '../utils/groupAccessHelper';
 
 interface GroupManagementTableProps {
   records: GroupRecord[];
+  accounts?: UserAccount[];
   currentUser: AppUser;
   availableStaffNames: string[];
   activeStaffFilter?: string;
@@ -96,6 +103,7 @@ interface GroupManagementTableProps {
 
 export const GroupManagementTable: React.FC<GroupManagementTableProps> = ({
   records,
+  accounts = [],
   currentUser,
   availableStaffNames,
   activeStaffFilter,
@@ -116,17 +124,28 @@ export const GroupManagementTable: React.FC<GroupManagementTableProps> = ({
   onSaveGroupDisplayOrder,
 }) => {
   const isAdmin = currentUser.role === 'admin';
-  const myStaffNameLower = (currentUser.name || '').trim().toLowerCase();
+  const matchedCurrentAccount = useMemo(
+    () => findMatchingAccountForUser(accounts, currentUser),
+    [accounts, currentUser]
+  );
+  const canViewAllGroups = useMemo(
+    () =>
+      canUserViewAllGroups({
+        user: currentUser,
+        account: matchedCurrentAccount,
+        records,
+      }),
+    [currentUser, matchedCurrentAccount, records]
+  );
 
-  // Scoping: Staff only sees their own assigned groups, Admin sees all
+  // Scoping: Admin and staff granted full B2 access see all groups; assigned_only staff see only their own groups
   const scopedRecords = useMemo(() => {
-    if (isAdmin) return records;
-    return records.filter(
-      (r) =>
-        (r.staffName || '').trim().toLowerCase() === myStaffNameLower ||
-        areStaffNamesEquivalent(r.staffName, currentUser.name)
-    );
-  }, [records, isAdmin, myStaffNameLower, currentUser.name]);
+    return scopeGroupRecordsForUser({
+      records,
+      user: currentUser,
+      account: matchedCurrentAccount,
+    });
+  }, [records, currentUser, matchedCurrentAccount]);
 
   // Filters state
   const [searchQuery, setSearchQuery] = useState('');
@@ -368,7 +387,7 @@ export const GroupManagementTable: React.FC<GroupManagementTableProps> = ({
 
   // Scoped to staff when selectedStaffFilter is active for accurate counts
   const staffScopedRecords = useMemo(() => {
-    if (isAdmin && selectedStaffFilter && selectedStaffFilter !== 'ALL') {
+    if (canViewAllGroups && selectedStaffFilter && selectedStaffFilter !== 'ALL') {
       const target = selectedStaffFilter.trim().toLowerCase();
       return scopedRecords.filter(
         (r) =>
@@ -377,7 +396,7 @@ export const GroupManagementTable: React.FC<GroupManagementTableProps> = ({
       );
     }
     return scopedRecords;
-  }, [scopedRecords, isAdmin, selectedStaffFilter]);
+  }, [scopedRecords, canViewAllGroups, selectedStaffFilter]);
 
   // Map UID -> FullViaItem to cross-check live/dead/VHH status from B4 Full Via
   const viaMapByUid = useMemo(() => {
@@ -644,8 +663,8 @@ export const GroupManagementTable: React.FC<GroupManagementTableProps> = ({
         }
       }
 
-      // Staff filter for admin
-      if (isAdmin && selectedStaffFilter !== 'ALL') {
+      // Staff filter for admin or staff granted full B2 view access
+      if (canViewAllGroups && selectedStaffFilter !== 'ALL') {
         if (
           (r.staffName || '').trim().toLowerCase() !== selectedStaffFilter.toLowerCase() &&
           !areStaffNamesEquivalent(r.staffName, selectedStaffFilter)
@@ -1570,14 +1589,20 @@ export const GroupManagementTable: React.FC<GroupManagementTableProps> = ({
         <div className="bg-gradient-to-r from-red-900 via-rose-700 to-red-900 text-white px-4 py-3 rounded-2xl border-2 border-red-950/30 flex flex-wrap items-center justify-between gap-3 shadow-sm">
           <div className="flex items-center flex-wrap gap-3">
             <div className="w-10 h-10 rounded-xl bg-white text-red-800 font-black flex items-center justify-center text-sm shadow-sm border-2 border-red-200 shrink-0">
-              {(isAdmin ? selectedStaffFilter : currentUser.name).trim().slice(0, 2).toUpperCase() || 'NV'}
+              {(canViewAllGroups && selectedStaffFilter !== 'ALL' ? selectedStaffFilter : currentUser.name).trim().slice(0, 2).toUpperCase() || 'NV'}
             </div>
             <div className="flex flex-col">
               <span className="text-[10px] uppercase tracking-widest text-rose-200 font-bold leading-none mb-0.5">
-                BẢNG QUẢN LÝ GROUP CỦA NHÂN VIÊN
+                {!isAdmin && canViewAllGroups && selectedStaffFilter === 'ALL'
+                  ? 'CHẾ ĐỘ XEM TOÀN BỘ BẢNG B2 GROUP'
+                  : 'BẢNG QUẢN LÝ GROUP CỦA NHÂN VIÊN'}
               </span>
               <span className="text-lg sm:text-xl font-black text-white tracking-wide leading-tight">
-                {isAdmin ? selectedStaffFilter : currentUser.name}
+                {canViewAllGroups && selectedStaffFilter !== 'ALL'
+                  ? selectedStaffFilter
+                  : !isAdmin && canViewAllGroups
+                    ? `${currentUser.name} • Tất cả nhóm B2`
+                    : currentUser.name}
               </span>
             </div>
           </div>
@@ -1630,7 +1655,9 @@ export const GroupManagementTable: React.FC<GroupManagementTableProps> = ({
               <p className="text-xs text-slate-500 mt-0.5">
                 {isAdmin
                   ? 'Quản lý tập trung các Group Facebook, phân quyền nhân viên và theo dõi tương tác nick via.'
-                  : `Chế độ Nhân Viên: Chỉ hiển thị các Group Facebook do ${currentUser.name} phụ trách chăm sóc`}
+                  : canViewAllGroups
+                    ? 'Chế độ Nhân Viên (Xem toàn bộ B2): Hiển thị tất cả Group Facebook theo quyền Admin cấp.'
+                    : `Chế độ Nhân Viên: Chỉ hiển thị các Group Facebook do ${currentUser.name} phụ trách chăm sóc`}
               </p>
             </div>
           </div>
@@ -2123,8 +2150,8 @@ export const GroupManagementTable: React.FC<GroupManagementTableProps> = ({
           </div>
         </div>
 
-        {/* ROW 3: Staff Tabs for Admin */}
-        {isAdmin && allKnownStaff.length > 0 && (
+        {/* ROW 3: Staff Tabs for Admin & B2 Full-View Staff */}
+        {canViewAllGroups && allKnownStaff.length > 0 && (
           <div className="flex items-center space-x-1.5 overflow-x-auto py-1 scrollbar-thin border-b border-slate-100 text-xs">
             <span className="text-[11px] font-bold text-slate-500 uppercase tracking-wider shrink-0 mr-1 flex items-center gap-1">
               <Users className="w-3.5 h-3.5 text-red-600" />
@@ -2147,7 +2174,7 @@ export const GroupManagementTable: React.FC<GroupManagementTableProps> = ({
               <span className={`px-1.5 py-0.2 rounded-full text-[10px] font-extrabold ${
                 selectedStaffFilter === 'ALL' ? 'bg-white/20 text-white' : 'bg-slate-100 text-slate-700'
               }`}>
-                {records.length}
+                {scopedRecords.length}
               </span>
             </button>
 
@@ -2155,7 +2182,7 @@ export const GroupManagementTable: React.FC<GroupManagementTableProps> = ({
               const isSelected =
                 selectedStaffFilter.trim().toLowerCase() === staffName.trim().toLowerCase() ||
                 (selectedStaffFilter !== 'ALL' && areStaffNamesEquivalent(selectedStaffFilter, staffName));
-              const staffCount = records.filter(
+              const staffCount = scopedRecords.filter(
                 (r) =>
                   (r.staffName || '').trim().toLowerCase() === staffName.trim().toLowerCase() ||
                   areStaffNamesEquivalent(r.staffName, staffName)

@@ -10,9 +10,14 @@ import {
   STAFF_ASSIGNABLE_TABS,
   TAB_DEFINITIONS,
   DEFAULT_WP_EMPLOYEE_OPTIONS,
+  GroupAccessScope,
   resolveAccountWpEmployeeCode,
   resolveAccountAllowedTabs,
 } from '../types';
+import {
+  resolveDisplayedGroupAccessScope,
+  doesStaffOwnGroupRecord,
+} from '../utils/groupAccessHelper';
 import {
   Users,
   UserPlus,
@@ -124,6 +129,7 @@ export const StaffManagementTable: React.FC<StaffManagementTableProps> = ({
   // Table Permissions Modal State (Admin only)
   const [permissionModalAccount, setPermissionModalAccount] = useState<UserAccount | null>(null);
   const [selectedAllowedTabs, setSelectedAllowedTabs] = useState<TabKey[]>(ALL_TAB_KEYS);
+  const [selectedGroupAccessScope, setSelectedGroupAccessScope] = useState<GroupAccessScope>('all');
   const [selectedWpEmployeeCode, setSelectedWpEmployeeCode] = useState<string>('');
   const [isSavingPermissions, setIsSavingPermissions] = useState(false);
   const [permissionNotice, setPermissionNotice] = useState<{ success: boolean; message: string } | null>(null);
@@ -519,6 +525,7 @@ export const StaffManagementTable: React.FC<StaffManagementTableProps> = ({
     if (!existing.includes('staff_info')) existing.push('staff_info');
     if (!existing.includes('image_studio')) existing.push('image_studio');
     setSelectedAllowedTabs(existing);
+    setSelectedGroupAccessScope(resolveDisplayedGroupAccessScope(account, groupRecords));
     setSelectedWpEmployeeCode(resolveAccountWpEmployeeCode(account, account.username));
     setPermissionNotice(null);
   };
@@ -529,6 +536,14 @@ export const StaffManagementTable: React.FC<StaffManagementTableProps> = ({
         if (prev.length <= 1) return prev;
         return prev.filter((t) => t !== tabKey);
       } else {
+        if (tabKey === 'group' && permissionModalAccount) {
+          const ownsAny = groupRecords.some((r) =>
+            doesStaffOwnGroupRecord(r, permissionModalAccount.username)
+          );
+          if (!ownsAny && !permissionModalAccount.groupAccessScope) {
+            setSelectedGroupAccessScope('all');
+          }
+        }
         return [...prev, tabKey];
       }
     });
@@ -555,6 +570,12 @@ export const StaffManagementTable: React.FC<StaffManagementTableProps> = ({
         break;
       case 'fanpage_group':
         setSelectedAllowedTabs(['fanpage', 'group', 'staff_info', 'image_studio']);
+        if (
+          permissionModalAccount &&
+          !groupRecords.some((r) => doesStaffOwnGroupRecord(r, permissionModalAccount.username))
+        ) {
+          setSelectedGroupAccessScope('all');
+        }
         break;
       case 'minimal':
         setSelectedAllowedTabs(['fanpage', 'staff_info']);
@@ -580,6 +601,7 @@ export const StaffManagementTable: React.FC<StaffManagementTableProps> = ({
       if (onUpdateAccountInfo) {
         await onUpdateAccountInfo(permissionModalAccount.id, {
           allowedTabs: nextTabs,
+          ...(nextTabs.includes('group') ? { groupAccessScope: selectedGroupAccessScope } : {}),
           wpEmployeeCode: cleanWpCode || 'NONE',
           ...(nextAllowedCodes.length > 0 ? { wpAllowedEmployeeCodes: nextAllowedCodes } : {}),
         });
@@ -1949,13 +1971,27 @@ export const StaffManagementTable: React.FC<StaffManagementTableProps> = ({
                                   else if (tabDef.color === 'rose') colorClass = 'bg-rose-50 text-rose-800 border-rose-300';
                                   else if (tabDef.color === 'cyan') colorClass = 'bg-cyan-50 text-cyan-800 border-cyan-300';
 
+                                  const groupScopeLabel =
+                                    tabKey === 'group'
+                                      ? resolveDisplayedGroupAccessScope(acc, groupRecords) === 'all'
+                                        ? ' • Tất cả'
+                                        : ' • Riêng'
+                                      : '';
                                   return (
                                     <span
                                       key={tabKey}
                                       className={`inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-bold border ${colorClass}`}
-                                      title={tabDef.label}
+                                      title={
+                                        tabKey === 'group'
+                                          ? `${tabDef.label} (${
+                                              resolveDisplayedGroupAccessScope(acc, groupRecords) === 'all'
+                                                ? 'Xem tất cả nhóm B2'
+                                                : 'Chỉ nhóm gán riêng'
+                                            })`
+                                          : tabDef.label
+                                      }
                                     >
-                                      {tabDef.shortLabel}
+                                      {tabDef.shortLabel}{groupScopeLabel}
                                     </span>
                                   );
                                 })}
@@ -2960,6 +2996,48 @@ export const StaffManagementTable: React.FC<StaffManagementTableProps> = ({
                   })}
                 </div>
               </div>
+
+              {selectedAllowedTabs.includes('group') && (
+                <div className="p-3.5 bg-red-50/70 border border-red-200 rounded-xl space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="text-xs font-black text-red-950">
+                      Phạm vi Bảng B2 Group
+                    </label>
+                    <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-white border border-red-200 text-red-700">
+                      {selectedGroupAccessScope === 'all'
+                        ? 'Xem tất cả nhóm B2'
+                        : 'Chỉ nhóm gán cho NV này'}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setSelectedGroupAccessScope('all')}
+                      className={`px-3 py-2 rounded-lg text-xs font-bold border transition-colors cursor-pointer ${
+                        selectedGroupAccessScope === 'all'
+                          ? 'bg-red-600 text-white border-red-600 shadow-2xs'
+                          : 'bg-white text-slate-700 border-slate-200 hover:bg-red-50'
+                      }`}
+                    >
+                      Xem tất cả nhóm B2
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setSelectedGroupAccessScope('assigned_only')}
+                      className={`px-3 py-2 rounded-lg text-xs font-bold border transition-colors cursor-pointer ${
+                        selectedGroupAccessScope === 'assigned_only'
+                          ? 'bg-amber-600 text-white border-amber-600 shadow-2xs'
+                          : 'bg-white text-slate-700 border-slate-200 hover:bg-amber-50'
+                      }`}
+                    >
+                      Chỉ nhóm gán cho NV này
+                    </button>
+                  </div>
+                  <p className="text-[11px] text-red-800/80">
+                    Khi chọn &ldquo;Xem tất cả nhóm B2&rdquo;, nhân viên sẽ thấy toàn bộ nhóm trong bảng B2 nhưng các thao tác chỉ dành cho Admin (kéo thả thứ tự, ghi chú chung, đổi nhân viên, xóa toàn bộ) vẫn bị khóa.
+                  </p>
+                </div>
+              )}
 
               {/* Mã Nhân Viên Web (celeb24h.com) trong Modal Phân Quyền */}
               <div className="p-3.5 bg-cyan-50/70 border border-cyan-300 rounded-xl space-y-2">

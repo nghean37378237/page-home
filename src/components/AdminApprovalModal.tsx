@@ -12,7 +12,9 @@ import {
   ALL_TAB_KEYS,
   STAFF_ASSIGNABLE_TABS,
   TAB_DEFINITIONS,
+  GroupAccessScope,
 } from '../types';
+import { resolveDisplayedGroupAccessScope } from '../utils/groupAccessHelper';
 import {
   Shield,
   UserCheck,
@@ -177,6 +179,7 @@ export function AdminApprovalModal({
     pin: string;
     adminNote: string;
     allowedTabs?: TabKey[];
+    groupAccessScope?: GroupAccessScope;
   } | null>(null);
 
   // Staff Details Popover (Viewing Pages & Vias)
@@ -543,6 +546,9 @@ export function AdminApprovalModal({
         pin: cleanPin,
         adminNote: editStaffModalData.adminNote.trim() || undefined,
         allowedTabs: editStaffModalData.allowedTabs,
+        ...(editStaffModalData.allowedTabs?.includes('group') && editStaffModalData.groupAccessScope
+          ? { groupAccessScope: editStaffModalData.groupAccessScope }
+          : {}),
       });
     } else {
       onUpdateAccountPin(editStaffModalData.id, cleanPin);
@@ -1423,11 +1429,29 @@ export function AdminApprovalModal({
                                   {acc.username.charAt(0).toUpperCase()}
                                 </div>
                                 <div>
-                                  <div className="font-extrabold text-slate-900 flex items-center space-x-1.5">
+                                  <div className="font-extrabold text-slate-900 flex items-center flex-wrap gap-1.5">
                                     <span>{acc.username}</span>
                                     <span className="text-[9px] px-1.5 py-0.2 rounded bg-indigo-50 text-indigo-700 border border-indigo-200 font-bold">
                                       Nhân Viên
                                     </span>
+                                    {acc.allowedTabs?.includes('group') && (
+                                      <span
+                                        className={`text-[9px] px-1.5 py-0.2 rounded border font-bold ${
+                                          resolveDisplayedGroupAccessScope(acc, groupRecords) === 'all'
+                                            ? 'bg-red-50 text-red-700 border-red-200'
+                                            : 'bg-amber-50 text-amber-800 border-amber-200'
+                                        }`}
+                                        title={
+                                          resolveDisplayedGroupAccessScope(acc, groupRecords) === 'all'
+                                            ? 'Được xem tất cả nhóm trong bảng B2 Group'
+                                            : 'Chỉ xem các nhóm B2 gán riêng cho nhân viên này'
+                                        }
+                                      >
+                                        {resolveDisplayedGroupAccessScope(acc, groupRecords) === 'all'
+                                          ? 'B2 • Tất cả'
+                                          : 'B2 • Riêng'}
+                                      </span>
+                                    )}
                                   </div>
 
                                   <div className="text-[11px] text-slate-500 mt-0.5 flex items-center space-x-1">
@@ -1453,6 +1477,7 @@ export function AdminApprovalModal({
                                             acc.allowedTabs && acc.allowedTabs.length > 0
                                               ? acc.allowedTabs
                                               : ['fanpage', 'fullvia', 'staff_info', 'image_studio'],
+                                          groupAccessScope: resolveDisplayedGroupAccessScope(acc, groupRecords),
                                         })
                                       }
                                       className="text-[10px] text-indigo-600 hover:text-indigo-800 font-semibold underline cursor-pointer ml-1"
@@ -1709,6 +1734,7 @@ export function AdminApprovalModal({
                                         acc.allowedTabs && acc.allowedTabs.length > 0
                                           ? acc.allowedTabs
                                           : ['fanpage', 'fullvia', 'staff_info', 'image_studio'],
+                                      groupAccessScope: resolveDisplayedGroupAccessScope(acc, groupRecords),
                                     })
                                   }
                                   className="p-1.5 text-slate-500 hover:text-indigo-600 hover:bg-indigo-50 rounded-md transition-colors cursor-pointer border border-transparent hover:border-indigo-200"
@@ -3578,6 +3604,7 @@ export function AdminApprovalModal({
                       setEditStaffModalData({
                         ...editStaffModalData,
                         allowedTabs: ['fanpage', 'group'],
+                        groupAccessScope: editStaffModalData.groupAccessScope || 'all',
                       })
                     }
                     className="px-2 py-0.5 rounded text-[10px] font-bold bg-red-50 hover:bg-red-100 text-red-700 cursor-pointer"
@@ -3615,6 +3642,9 @@ export function AdminApprovalModal({
                             setEditStaffModalData({
                               ...editStaffModalData,
                               allowedTabs: nextTabs,
+                              ...(tabKey === 'group' && !isChecked && !editStaffModalData.groupAccessScope
+                                ? { groupAccessScope: 'all' }
+                                : {}),
                             });
                           }}
                           className="w-3.5 h-3.5 text-indigo-600 rounded cursor-pointer"
@@ -3624,6 +3654,55 @@ export function AdminApprovalModal({
                     );
                   })}
                 </div>
+
+                {editStaffModalData.allowedTabs?.includes('group') && (
+                  <div className="mt-2.5 p-2.5 rounded-xl bg-red-50/70 border border-red-200 space-y-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-black text-red-900">
+                        Phạm vi Bảng B2 Group
+                      </span>
+                      <span className="text-[10px] font-semibold text-red-700">
+                        {(editStaffModalData.groupAccessScope || 'all') === 'all'
+                          ? 'Thấy toàn bộ nhóm B2'
+                          : 'Chỉ nhóm gán riêng'}
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-2 gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setEditStaffModalData({
+                            ...editStaffModalData,
+                            groupAccessScope: 'all',
+                          })
+                        }
+                        className={`px-2 py-1.5 rounded-lg text-[11px] font-bold border transition-colors cursor-pointer ${
+                          (editStaffModalData.groupAccessScope || 'all') === 'all'
+                            ? 'bg-red-600 text-white border-red-600 shadow-2xs'
+                            : 'bg-white text-slate-700 border-slate-200 hover:bg-red-50'
+                        }`}
+                      >
+                        Xem tất cả nhóm B2
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setEditStaffModalData({
+                            ...editStaffModalData,
+                            groupAccessScope: 'assigned_only',
+                          })
+                        }
+                        className={`px-2 py-1.5 rounded-lg text-[11px] font-bold border transition-colors cursor-pointer ${
+                          editStaffModalData.groupAccessScope === 'assigned_only'
+                            ? 'bg-amber-600 text-white border-amber-600 shadow-2xs'
+                            : 'bg-white text-slate-700 border-slate-200 hover:bg-amber-50'
+                        }`}
+                      >
+                        Chỉ nhóm gán cho NV này
+                      </button>
+                    </div>
+                  </div>
+                )}
               </div>
             </div>
 

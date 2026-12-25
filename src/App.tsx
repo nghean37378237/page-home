@@ -133,6 +133,7 @@ import { WebPublishStudioTab } from './components/WebPublishStudioTab';
 import { MoviesHd4kStoryTab } from './components/MoviesHd4kStoryTab';
 import { getCleanBmName, parseFullVia, parseSupplementalViaInput, buildFullViaString } from './utils/helpers';
 import { sanitizeGroupDisplayOrder, areGroupOrdersEqual } from './utils/groupOrderHelper';
+import { findMatchingAccountForUser, scopeGroupRecordsForUser } from './utils/groupAccessHelper';
 import { FileSpreadsheet, KeyRound, RotateCw, Cloud, Globe, Users, Upload, Plus, Network, UserCheck, X, CheckCircle2, RefreshCw, DollarSign, ChevronLeft, ChevronRight, ChevronDown, Layers, Contact, Image as ImageIcon, BarChart3, PenTool, BookOpen } from 'lucide-react';
 
 // Helper chuẩn hóa UID để so khớp chính xác giữa Quản Lý Page và Quản Lý Full Via
@@ -408,11 +409,7 @@ export default function App() {
     if (currentUser.role === 'admin') {
       return ALL_TAB_KEYS;
     }
-    const currentAcc = accounts.find(
-      (a) =>
-        a.id === currentUser.id ||
-        a.username.trim().toLowerCase() === currentUser.name.trim().toLowerCase()
-    );
+    const currentAcc = findMatchingAccountForUser(accounts, currentUser);
     const assigned = currentAcc?.allowedTabs || currentUser.allowedTabs;
     let tabs: TabKey[] = [];
     if (Array.isArray(assigned) && assigned.length > 0) {
@@ -1149,7 +1146,11 @@ export default function App() {
       count:
         currentUser.role === 'admin'
           ? groupRecords.length
-          : groupRecords.filter((g) => g.staffName.trim().toLowerCase() === currentUser.name.trim().toLowerCase()).length,
+          : scopeGroupRecordsForUser({
+              records: groupRecords,
+              user: currentUser,
+              account: findMatchingAccountForUser(accounts, currentUser),
+            }).length,
       newCount: 0,
       unit: 'Dòng',
       activeClass: 'bg-red-700 text-white shadow-xs ring-2 ring-red-500/25',
@@ -1730,6 +1731,10 @@ export default function App() {
         approvedAt: new Date().toLocaleDateString('vi-VN'),
         adminNote: updates.adminNote || 'Tài khoản nhân viên được cấp quyền tự động',
         ...(updates.email ? { email: updates.email } : {}),
+        ...(updates.allowedTabs ? { allowedTabs: updates.allowedTabs } : {}),
+        ...(updates.groupAccessScope ? { groupAccessScope: updates.groupAccessScope } : {}),
+        ...(updates.wpEmployeeCode ? { wpEmployeeCode: updates.wpEmployeeCode } : {}),
+        ...(updates.wpAllowedEmployeeCodes ? { wpAllowedEmployeeCodes: updates.wpAllowedEmployeeCodes } : {}),
       };
       setAccounts((prev) => [...prev.filter((a) => a.id !== accountId), newAcc]);
       await setCloudAccount(newAcc);
@@ -5384,6 +5389,7 @@ export default function App() {
                     <div className={showOnlyGroupForStaff ? '' : 'mt-4 pt-3 border-t-2 border-red-200'}>
                       <GroupManagementTable
                         records={groupRecords}
+                        accounts={accounts}
                         currentUser={currentUser}
                         availableStaffNames={allStaffNames}
                         activeStaffFilter={selectedStaff}
@@ -5438,6 +5444,7 @@ export default function App() {
         ) : activeTab === 'group' ? (
           <GroupManagementTable
             records={groupRecords}
+            accounts={accounts}
             currentUser={currentUser}
             availableStaffNames={allStaffNames}
             activeStaffFilter={filter.staffName}
