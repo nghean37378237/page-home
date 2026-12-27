@@ -138,6 +138,7 @@ function isJunkImageUrl(url, altText = '') {
 function getConfiguredServerGeminiKey() {
   const candidates = [
     process.env.GEMINI_API_KEY,
+    process.env.GOOGLE_GENAI_API_KEY,
     process.env.GOOGLE_API_KEY,
     process.env.API_KEY,
   ];
@@ -737,6 +738,7 @@ async function fetchMoviesHd4kInitData() {
     siteUrl: DEFAULT_MOVIES_SITE,
     loginUrl: DEFAULT_MOVIES_LOGIN_URL,
     authConnected: Boolean(session),
+    aiConfigured: Boolean(getConfiguredServerGeminiKey()),
     ...(authWarning ? { authWarning } : {}),
     categories,
     genres,

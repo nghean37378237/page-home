@@ -10,6 +10,7 @@ import {
   createServerGeminiClient as createFreeGeminiClient,
   classifyGeminiApiError,
   isFatalGeminiBillingOrAuthError,
+  isGeminiApiConfigured,
   runGeminiJsonInteraction,
 } from './geminiClient';
 import {
@@ -304,6 +305,7 @@ export async function fetchMoviesHd4kInitData(): Promise<{
   siteUrl: string;
   loginUrl: string;
   authConnected: boolean;
+  aiConfigured: boolean;
   authWarning?: string;
   categories: WpCategoryItem[];
   genres: WpCategoryItem[];
@@ -539,6 +541,7 @@ export async function fetchMoviesHd4kInitData(): Promise<{
     siteUrl: DEFAULT_MOVIES_SITE,
     loginUrl: DEFAULT_MOVIES_LOGIN_URL,
     authConnected: Boolean(session),
+    aiConfigured: isGeminiApiConfigured(),
     ...(authWarning ? { authWarning } : {}),
     categories,
     genres,

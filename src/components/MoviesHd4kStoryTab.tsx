@@ -247,6 +247,7 @@ export const MoviesHd4kStoryTab: React.FC<MoviesHd4kStoryTabProps> = ({
   const [siteUrl, setSiteUrl] = useState('https://movieshd4k.com');
   const [loginUrl, setLoginUrl] = useState('https://movieshd4k.com/nghean3737');
   const [authConnected, setAuthConnected] = useState(false);
+  const [aiConfigured, setAiConfigured] = useState<boolean | null>(null);
   const [authWarning, setAuthWarning] = useState<string | null>(null);
   const [categories, setCategories] = useState<MoviesWpCategoryItem[]>([
     { id: 12, name: 'Story', slug: 'story', count: 1 },
@@ -510,6 +511,9 @@ export const MoviesHd4kStoryTab: React.FC<MoviesHd4kStoryTabProps> = ({
       if (data.siteUrl) setSiteUrl(data.siteUrl);
       if (data.loginUrl) setLoginUrl(data.loginUrl);
       setAuthConnected(Boolean(data.authConnected));
+      if (typeof data.aiConfigured === 'boolean') {
+        setAiConfigured(data.aiConfigured);
+      }
       setAuthWarning(data.authWarning || null);
       if (Array.isArray(data.categories) && data.categories.length > 0) {
         setCategories(data.categories);
@@ -2151,6 +2155,26 @@ export const MoviesHd4kStoryTab: React.FC<MoviesHd4kStoryTabProps> = ({
                   />
                   {authConnected ? 'Đã kết nối WP Admin' : 'Chưa xác thực phiên'}
                 </span>
+                {aiConfigured !== null && (
+                  <span
+                    onClick={() => {
+                      if (!aiConfigured) setActiveSubTab('settings');
+                    }}
+                    className={`inline-flex items-center gap-1 text-[11px] font-semibold px-2 py-0.5 rounded ${
+                      aiConfigured
+                        ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30'
+                        : 'bg-rose-500/20 text-rose-200 border border-rose-400/40 cursor-pointer hover:bg-rose-500/30'
+                    }`}
+                    title={aiConfigured ? 'GEMINI_API_KEY đã được cấu hình trên máy chủ' : 'Bấm để xem hướng dẫn thêm GEMINI_API_KEY trên Vercel'}
+                  >
+                    <span
+                      className={`w-1.5 h-1.5 rounded-full ${
+                        aiConfigured ? 'bg-emerald-400' : 'bg-rose-400'
+                      }`}
+                    />
+                    {aiConfigured ? 'AI sẵn sàng' : 'Chưa cấu hình AI'}
+                  </span>
+                )}
               </div>
               <p className="text-xs text-slate-300 mt-0.5">
                 Tab tách riêng để sáng tác & viết lại bài theo <strong>dạng truyện kể nhiều chương</strong>, đẩy thẳng lên WordPress{' '}
@@ -2274,6 +2298,26 @@ export const MoviesHd4kStoryTab: React.FC<MoviesHd4kStoryTabProps> = ({
       </div>
 
       {/* ALERTS */}
+      {aiConfigured === false && (
+        <div className="bg-rose-50 border border-rose-200 text-rose-900 rounded-xl px-4 py-2.5 text-xs flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-start gap-2">
+            <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+            <span>
+              <strong>Chưa cấu hình GEMINI_API_KEY trên máy chủ Vercel:</strong> Hãy vào{' '}
+              <span className="font-semibold">Vercel → Project Settings → Environment Variables</span>, thêm biến{' '}
+              <code className="px-1 py-0.5 rounded bg-rose-100 font-mono text-[11px]">GEMINI_API_KEY</code> (chọn đủ Production/Preview/Development), lưu lại rồi bấm <strong>Redeploy</strong>.
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setActiveSubTab('settings')}
+            className="px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white font-semibold text-[11px] shrink-0 cursor-pointer"
+          >
+            Xem hướng dẫn
+          </button>
+        </div>
+      )}
+
       {(remoteError || authWarning) && (
         <div className="bg-amber-50 border border-amber-200 text-amber-900 rounded-xl px-4 py-2.5 text-xs flex items-start gap-2">
           <AlertCircle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
@@ -3952,7 +3996,55 @@ export const MoviesHd4kStoryTab: React.FC<MoviesHd4kStoryTabProps> = ({
 
       {/* TAB 4: CÀI ĐẶT KẾT NỐI MOVIESHD4K.COM */}
       {activeSubTab === 'settings' && (
-        <div className="bg-white rounded-xl border border-slate-200 shadow-xs p-5 max-w-2xl space-y-4">
+        <div className="space-y-4 max-w-2xl">
+          <div className="bg-white rounded-xl border border-slate-200 shadow-xs p-5 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="text-sm font-bold text-slate-900">
+                Trạng Thái API Viết Truyện (GEMINI_API_KEY)
+              </h3>
+              <span
+                className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-bold border ${
+                  aiConfigured
+                    ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                    : aiConfigured === false
+                    ? 'bg-rose-50 text-rose-800 border-rose-200'
+                    : 'bg-slate-100 text-slate-600 border-slate-200'
+                }`}
+              >
+                <span
+                  className={`w-1.5 h-1.5 rounded-full ${
+                    aiConfigured ? 'bg-emerald-500' : aiConfigured === false ? 'bg-rose-500' : 'bg-slate-400'
+                  }`}
+                />
+                {aiConfigured
+                  ? 'Đã cấu hình trên máy chủ'
+                  : aiConfigured === false
+                  ? 'Chưa cấu hình trên máy chủ'
+                  : 'Đang kiểm tra...'}
+              </span>
+            </div>
+            <p className="text-xs text-slate-600 leading-relaxed">
+              Để bảo mật tuyệt đối, khóa API chỉ được lưu ở <strong>biến môi trường phía máy chủ</strong> (không nhập trực tiếp trên giao diện trình duyệt). Máy chủ hiện hỗ trợ các tên biến:{' '}
+              <code className="px-1 py-0.5 rounded bg-slate-100 font-mono text-[11px]">GEMINI_API_KEY</code>{' '}
+              (khuyên dùng) hoặc{' '}
+              <code className="px-1 py-0.5 rounded bg-slate-100 font-mono text-[11px]">GOOGLE_GENAI_API_KEY</code>.
+            </p>
+            {aiConfigured === false && (
+              <ol className="text-xs text-slate-700 bg-rose-50/70 border border-rose-200 rounded-lg p-3 space-y-1.5 list-decimal list-inside">
+                <li>
+                  Mở <strong>Vercel Dashboard</strong> → chọn project của bạn (<strong>page-home-phi</strong>) → <strong>Settings</strong> → <strong>Environment Variables</strong>.
+                </li>
+                <li>
+                  Bấm <strong>Add New</strong>, điền Key là <code className="px-1 rounded bg-white border border-rose-200 font-mono text-[11px]">GEMINI_API_KEY</code>, Value là API key của bạn, tick chọn đủ <strong>Production, Preview, Development</strong> rồi bấm <strong>Save</strong>.
+                </li>
+                <li>
+                  Vào tab <strong>Deployments</strong> → bấm <strong>Redeploy</strong> ở bản mới nhất để máy chủ nhận biến môi trường và kích hoạt viết truyện.
+                </li>
+              </ol>
+            )}
+          </div>
+
+          <div className="bg-white rounded-xl border border-slate-200 shadow-xs p-5 space-y-4">
           <div>
             <h3 className="text-sm font-bold text-slate-900">
               Cấu Hình Kết Nối WordPress · https://movieshd4k.com/
@@ -4030,6 +4122,7 @@ export const MoviesHd4kStoryTab: React.FC<MoviesHd4kStoryTabProps> = ({
               />
             </div>
           )}
+          </div>
         </div>
       )}
     </div>

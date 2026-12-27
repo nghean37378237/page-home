@@ -31,6 +31,7 @@ export function createGeminiHttpError(
 export function getConfiguredGeminiApiKey(): string {
   const candidates = [
     process.env.GEMINI_API_KEY,
+    process.env.GOOGLE_GENAI_API_KEY,
     process.env.GOOGLE_API_KEY,
     process.env.API_KEY,
   ];

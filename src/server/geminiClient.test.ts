@@ -8,12 +8,14 @@ import {
   runGeminiJsonInteraction,
 } from './geminiClient';
 
-test('getConfiguredGeminiApiKey ignores blank and placeholder values and supports GOOGLE_API_KEY fallback', () => {
+test('getConfiguredGeminiApiKey ignores blank and placeholder values and supports GOOGLE_GENAI_API_KEY / GOOGLE_API_KEY fallbacks', () => {
   const prevGemini = process.env.GEMINI_API_KEY;
+  const prevGenai = process.env.GOOGLE_GENAI_API_KEY;
   const prevGoogle = process.env.GOOGLE_API_KEY;
   const prevApi = process.env.API_KEY;
   try {
     process.env.GEMINI_API_KEY = '';
+    delete process.env.GOOGLE_GENAI_API_KEY;
     delete process.env.GOOGLE_API_KEY;
     delete process.env.API_KEY;
     assert.equal(getConfiguredGeminiApiKey(), '');
@@ -24,11 +26,16 @@ test('getConfiguredGeminiApiKey ignores blank and placeholder values and support
     process.env.GOOGLE_API_KEY = '  AIzaFallbackKey999  ';
     assert.equal(getConfiguredGeminiApiKey(), 'AIzaFallbackKey999');
 
+    process.env.GOOGLE_GENAI_API_KEY = '  AIzaGenaiKey888  ';
+    assert.equal(getConfiguredGeminiApiKey(), 'AIzaGenaiKey888');
+
     process.env.GEMINI_API_KEY = '  AIzaTestKey12345  ';
     assert.equal(getConfiguredGeminiApiKey(), 'AIzaTestKey12345');
   } finally {
     if (prevGemini === undefined) delete process.env.GEMINI_API_KEY;
     else process.env.GEMINI_API_KEY = prevGemini;
+    if (prevGenai === undefined) delete process.env.GOOGLE_GENAI_API_KEY;
+    else process.env.GOOGLE_GENAI_API_KEY = prevGenai;
     if (prevGoogle === undefined) delete process.env.GOOGLE_API_KEY;
     else process.env.GOOGLE_API_KEY = prevGoogle;
     if (prevApi === undefined) delete process.env.API_KEY;
