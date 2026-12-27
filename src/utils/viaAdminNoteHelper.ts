@@ -124,6 +124,7 @@ export interface ViaNoteGroupSummary {
  */
 export function normalizeNoteGroupKey(raw?: string | null): string {
   const collapsed = String(raw ?? '')
+    .normalize('NFC')
     .replace(/\s+/g, ' ')
     .trim()
     .toLowerCase();
@@ -310,3 +311,113 @@ export function groupAndSortRecordsByViaNote(
   return result;
 }
 
+export const NOTE_GROUP_COLOR_COUNT = 8;
+export const NOTE_GROUP_COLORS_STORAGE_KEY = 'fanpage_via_note_group_colors_v1';
+
+/**
+ * Assigns a unified color index (0..colorCount-1) to each non-empty note group.
+ * Empty groups always map to -1 (neutral).
+ * Valid custom overrides from Admin take priority, and remaining groups pick
+ * unused colors first so adjacent groups like "PGAE CB1" and "PGAE CB2" stand apart.
+ */
+export function buildNoteGroupThemeIndexMap(
+  summaries: readonly ViaNoteGroupSummary[],
+  customColorMap?: Record<string, number>,
+  colorCount: number = NOTE_GROUP_COLOR_COUNT
+): Map<string, number> {
+  const result = new Map<string, number>();
+  const safeCount = Math.max(1, Math.floor(colorCount));
+  const usedIndices = new Set<number>();
+
+  // Pass 1: honor valid custom overrides first
+  for (const summary of summaries) {
+    if (summary.isEmpty || summary.key === EMPTY_NOTE_GROUP_KEY) {
+      result.set(summary.key, -1);
+      continue;
+    }
+    const override = customColorMap?.[summary.key];
+    if (
+      typeof override === 'number' &&
+      Number.isInteger(override) &&
+      override >= 0 &&
+      override < safeCount
+    ) {
+      result.set(summary.key, override);
+      usedIndices.add(override);
+    }
+  }
+
+  // Pass 2: assign distinct unused colors to remaining non-empty groups
+  let nextCandidate = 0;
+  let overflowCursor = 0;
+  for (const summary of summaries) {
+    if (result.has(summary.key)) continue;
+
+    let assigned = -1;
+    for (let step = 0; step < safeCount; step++) {
+      const idx = (nextCandidate + step) % safeCount;
+      if (!usedIndices.has(idx)) {
+        assigned = idx;
+        usedIndices.add(idx);
+        nextCandidate = (idx + 1) % safeCount;
+        break;
+      }
+    }
+
+    if (assigned === -1) {
+      assigned = overflowCursor % safeCount;
+      overflowCursor++;
+    }
+    result.set(summary.key, assigned);
+  }
+
+  return result;
+}
+
+/**
+ * Loads saved Admin note-group color overrides from localStorage safely.
+ */
+export function loadNoteGroupColorOverrides(
+  colorCount: number = NOTE_GROUP_COLOR_COUNT
+): Record<string, number> {
+  if (typeof window === 'undefined' || !window.localStorage) {
+    return {};
+  }
+  try {
+    const raw = window.localStorage.getItem(NOTE_GROUP_COLORS_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return {};
+    }
+    const clean: Record<string, number> = {};
+    for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+      if (
+        typeof v === 'number' &&
+        Number.isInteger(v) &&
+        v >= 0 &&
+        v < colorCount &&
+        k !== EMPTY_NOTE_GROUP_KEY
+      ) {
+        clean[k] = v;
+      }
+    }
+    return clean;
+  } catch {
+    return {};
+  }
+}
+
+/**
+ * Saves Admin note-group color overrides to localStorage safely.
+ */
+export function saveNoteGroupColorOverrides(map: Record<string, number>): void {
+  if (typeof window === 'undefined' || !window.localStorage) {
+    return;
+  }
+  try {
+    window.localStorage.setItem(NOTE_GROUP_COLORS_STORAGE_KEY, JSON.stringify(map));
+  } catch {
+    // Ignore storage quota/privacy errors gracefully
+  }
+}

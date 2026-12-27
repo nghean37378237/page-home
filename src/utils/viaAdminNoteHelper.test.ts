@@ -12,6 +12,8 @@ import {
   normalizeNoteGroupKey,
   summarizeViaNoteGroups,
   groupAndSortRecordsByViaNote,
+  NOTE_GROUP_COLOR_COUNT,
+  buildNoteGroupThemeIndexMap,
 } from './viaAdminNoteHelper';
 
 function makePage(overrides: Partial<PageRecord>): PageRecord {
@@ -100,9 +102,10 @@ test('applyViaAdminNoteToRecords ignores empty Via UID safely', () => {
   assert.equal(result.updatedRecords.length, 0);
 });
 
-test('normalizeNoteGroupKey collapses whitespace/case and maps blank notes to empty bucket', () => {
+test('normalizeNoteGroupKey collapses whitespace/case, NFC-normalizes Vietnamese, and maps blank notes to empty bucket', () => {
   assert.equal(normalizeNoteGroupKey('  PAGE   CB1\n '), 'page cb1');
   assert.equal(normalizeNoteGroupKey('page cb1'), 'page cb1');
+  assert.equal(normalizeNoteGroupKey('đình chỉ'.normalize('NFD')), normalizeNoteGroupKey('đình chỉ'.normalize('NFC')));
   assert.equal(normalizeNoteGroupKey('   '), EMPTY_NOTE_GROUP_KEY);
   assert.equal(normalizeNoteGroupKey(undefined), EMPTY_NOTE_GROUP_KEY);
 });
@@ -155,3 +158,48 @@ test('groupAndSortRecordsByViaNote keeps sibling Via pages contiguous and filter
   assert.equal(groupedShared[0].id, 'p5');
 });
 
+test('buildNoteGroupThemeIndexMap assigns distinct colors per note group and keeps empty neutral', () => {
+  const records = [
+    makePage({ id: 'p1', viaUid: '1001', viaAdminNote: 'PGAE CB1' }),
+    makePage({ id: 'p2', viaUid: '1002', viaAdminNote: 'PGAE CB1' }),
+    makePage({ id: 'p3', viaUid: '1003', viaAdminNote: 'PGAE CB2' }),
+    makePage({ id: 'p4', viaUid: '1004', viaAdminNote: 'PGAE CB3' }),
+    makePage({ id: 'p5', viaUid: '1005', viaAdminNote: '' }),
+  ];
+
+  const summaries = summarizeViaNoteGroups(records, 'admin');
+  const map = buildNoteGroupThemeIndexMap(summaries);
+
+  const cb1 = map.get('pgae cb1');
+  const cb2 = map.get('pgae cb2');
+  const cb3 = map.get('pgae cb3');
+  const empty = map.get(EMPTY_NOTE_GROUP_KEY);
+
+  assert.equal(empty, -1);
+  assert.ok(typeof cb1 === 'number' && cb1 >= 0 && cb1 < NOTE_GROUP_COLOR_COUNT);
+  assert.ok(typeof cb2 === 'number' && cb2 >= 0 && cb2 < NOTE_GROUP_COLOR_COUNT);
+  assert.ok(typeof cb3 === 'number' && cb3 >= 0 && cb3 < NOTE_GROUP_COLOR_COUNT);
+  assert.equal(new Set([cb1, cb2, cb3]).size, 3);
+});
+
+test('buildNoteGroupThemeIndexMap respects custom overrides and avoids collisions for other groups', () => {
+  const records = [
+    makePage({ id: 'p1', viaUid: '1001', viaAdminNote: 'PGAE CB1' }),
+    makePage({ id: 'p2', viaUid: '1002', viaAdminNote: 'PGAE CB2' }),
+    makePage({ id: 'p3', viaUid: '1003', viaAdminNote: 'PGAE CB3' }),
+  ];
+  const summaries = summarizeViaNoteGroups(records, 'admin');
+  const map = buildNoteGroupThemeIndexMap(summaries, {
+    'pgae cb1': 5,
+    'pgae cb2': 0,
+    [EMPTY_NOTE_GROUP_KEY]: 2,
+    'invalid': 99,
+  });
+
+  assert.equal(map.get('pgae cb1'), 5);
+  assert.equal(map.get('pgae cb2'), 0);
+  const cb3 = map.get('pgae cb3');
+  assert.ok(typeof cb3 === 'number' && cb3 >= 0 && cb3 < NOTE_GROUP_COLOR_COUNT);
+  assert.notEqual(cb3, 5);
+  assert.notEqual(cb3, 0);
+});

@@ -92,6 +92,9 @@ import {
   getEffectiveGroupNoteForRecord,
   summarizeViaNoteGroups,
   groupAndSortRecordsByViaNote,
+  buildNoteGroupThemeIndexMap,
+  loadNoteGroupColorOverrides,
+  saveNoteGroupColorOverrides,
 } from '../utils/viaAdminNoteHelper';
 
 export interface ViaTheme {
@@ -443,6 +446,20 @@ export const FanpageSheetTable: React.FC<FanpageSheetTableProps> = ({
   const [groupByNote, setGroupByNote] = useState<boolean>(false);
   const [noteGroupSource, setNoteGroupSource] = useState<NoteGroupSource>('admin');
   const [selectedNoteGroupKey, setSelectedNoteGroupKey] = useState<string>('all');
+  const [noteGroupColorOverrides, setNoteGroupColorOverrides] = useState<Record<string, number>>(() =>
+    loadNoteGroupColorOverrides(VIA_THEMES.length)
+  );
+  const hasAutoEnabledGroupByNoteRef = useRef<boolean>(false);
+  const userToggledGroupByNoteRef = useRef<boolean>(false);
+
+  const handleSelectNoteGroupColor = (noteKey: string, colorIndex: number) => {
+    if (!noteKey || noteKey === EMPTY_NOTE_GROUP_KEY) return;
+    setNoteGroupColorOverrides((prev) => {
+      const next = { ...prev, [noteKey]: colorIndex };
+      saveNoteGroupColorOverrides(next);
+      return next;
+    });
+  };
 
   // Lọc nhanh theo nhân viên (Staff Scope Pill)
   const [selectedStaff, setSelectedStaff] = useState<string>('all');
@@ -730,6 +747,41 @@ export const FanpageSheetTable: React.FC<FanpageSheetTableProps> = ({
     noteGroupSummaries.forEach((s) => map.set(s.key, s));
     return map;
   }, [noteGroupSummaries]);
+
+  // Unified color index map for Admin note groups across the whole dataset so
+  // e.g. all Vias marked "PGAE CB1" share ONE color whether grouped or ungrouped.
+  const adminNoteThemeIndexMap = useMemo(() => {
+    const pool = allRecords && allRecords.length > 0 ? allRecords : records;
+    const poolAdminSummaries = summarizeViaNoteGroups(pool, 'admin', viaAdminNotesMap, viaSharedNotesMap);
+    return buildNoteGroupThemeIndexMap(poolAdminSummaries, noteGroupColorOverrides, VIA_THEMES.length);
+  }, [allRecords, records, viaAdminNotesMap, viaSharedNotesMap, noteGroupColorOverrides]);
+
+  // Active color index map for current noteGroupSource (admin or shared)
+  const noteGroupThemeIndexMap = useMemo(() => {
+    if (noteGroupSource === 'admin') {
+      const map = new Map(adminNoteThemeIndexMap);
+      const missing = noteGroupSummaries.filter((s) => !map.has(s.key));
+      if (missing.length > 0) {
+        const extra = buildNoteGroupThemeIndexMap(noteGroupSummaries, noteGroupColorOverrides, VIA_THEMES.length);
+        missing.forEach((s) => map.set(s.key, extra.get(s.key) ?? -1));
+      }
+      return map;
+    }
+    return buildNoteGroupThemeIndexMap(noteGroupSummaries, noteGroupColorOverrides, VIA_THEMES.length);
+  }, [noteGroupSource, adminNoteThemeIndexMap, noteGroupSummaries, noteGroupColorOverrides]);
+
+  // Auto-enable note grouping once on load when non-empty Admin notes exist,
+  // while respecting manual user toggle off.
+  useEffect(() => {
+    if (
+      !hasAutoEnabledGroupByNoteRef.current &&
+      !userToggledGroupByNoteRef.current &&
+      adminNoteGroupCount > 0
+    ) {
+      hasAutoEnabledGroupByNoteRef.current = true;
+      setGroupByNote(true);
+    }
+  }, [adminNoteGroupCount]);
 
   // Group records so all rows of the same Staff stay contiguous,
   // and within each Staff, all rows of the same Via stay contiguous.
@@ -1263,7 +1315,28 @@ export const FanpageSheetTable: React.FC<FanpageSheetTableProps> = ({
       const totalInAll = currentVia ? (viaCountMap.get(currentVia) || 1) : 1;
       const isMultiPage = totalInAll > 1 && Boolean(currentVia);
       const hasVia = Boolean(currentVia);
-      const themeIdx = currentVia ? (globalViaThemeMap.get(currentVia) ?? -1) : -1;
+
+      let themeIdx = -1;
+      if (groupByNote) {
+        const noteKey = normalizeNoteGroupKey(
+          getEffectiveGroupNoteForRecord(recordItem.record, noteGroupSource, viaAdminNotesMap, viaSharedNotesMap)
+        );
+        themeIdx = noteGroupThemeIndexMap.get(noteKey) ?? -1;
+      } else if (colorMode !== 'monochrome') {
+        const adminNoteText = getEffectiveGroupNoteForRecord(
+          recordItem.record,
+          'admin',
+          viaAdminNotesMap,
+          viaSharedNotesMap
+        );
+        const adminNoteKey = normalizeNoteGroupKey(adminNoteText);
+        if (adminNoteKey !== EMPTY_NOTE_GROUP_KEY) {
+          themeIdx = adminNoteThemeIndexMap.get(adminNoteKey) ?? -1;
+        }
+        if (themeIdx < 0 && currentVia) {
+          themeIdx = globalViaThemeMap.get(currentVia) ?? -1;
+        }
+      }
 
       for (let j = 0; j < count; j++) {
         spans.push({
@@ -1282,7 +1355,18 @@ export const FanpageSheetTable: React.FC<FanpageSheetTableProps> = ({
       i += count;
     }
     return { viaSpans: spans, rowViaThemeIndices: themeIndices };
-  }, [paginatedItems, records, globalViaThemeMap]);
+  }, [
+    paginatedItems,
+    records,
+    globalViaThemeMap,
+    groupByNote,
+    noteGroupSource,
+    viaAdminNotesMap,
+    viaSharedNotesMap,
+    noteGroupThemeIndexMap,
+    adminNoteThemeIndexMap,
+    colorMode,
+  ]);
 
   // Statistics about Vias
   const viaStats = useMemo(() => {
@@ -1464,6 +1548,7 @@ export const FanpageSheetTable: React.FC<FanpageSheetTableProps> = ({
             type="button"
             id="btn-group-by-note-toggle"
             onClick={() => {
+              userToggledGroupByNoteRef.current = true;
               setGroupByNote((prev) => {
                 const next = !prev;
                 if (!next) {
@@ -1734,6 +1819,7 @@ export const FanpageSheetTable: React.FC<FanpageSheetTableProps> = ({
                       <button
                         type="button"
                         onClick={() => {
+                          userToggledGroupByNoteRef.current = true;
                           setGroupByNote(false);
                           setSelectedNoteGroupKey('all');
                           setSortMode('multi-first');
@@ -1749,6 +1835,7 @@ export const FanpageSheetTable: React.FC<FanpageSheetTableProps> = ({
                       <button
                         type="button"
                         onClick={() => {
+                          userToggledGroupByNoteRef.current = true;
                           setGroupByNote(false);
                           setSelectedNoteGroupKey('all');
                           setSortMode('natural');
@@ -1765,6 +1852,7 @@ export const FanpageSheetTable: React.FC<FanpageSheetTableProps> = ({
                     <button
                       type="button"
                       onClick={() => {
+                        userToggledGroupByNoteRef.current = true;
                         setGroupByNote(true);
                         setIsDisplayMenuOpen(false);
                       }}
@@ -2138,30 +2226,39 @@ export const FanpageSheetTable: React.FC<FanpageSheetTableProps> = ({
 
                 {noteGroupSummaries.map((grp) => {
                   const isActive = selectedNoteGroupKey === grp.key;
+                  const grpThemeIdx = grp.isEmpty ? -1 : (noteGroupThemeIndexMap.get(grp.key) ?? -1);
+                  const grpTheme = grpThemeIdx >= 0 ? VIA_THEMES[grpThemeIdx] : null;
                   return (
                     <button
                       key={grp.key}
                       type="button"
                       onClick={() => setSelectedNoteGroupKey(isActive ? 'all' : grp.key)}
-                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[10.5px] font-bold border transition-colors cursor-pointer shrink-0 max-w-[260px] ${
+                      className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-lg text-[10.5px] font-bold border transition-colors cursor-pointer shrink-0 max-w-[260px] ${
                         isActive
-                          ? grp.isEmpty
-                            ? 'bg-slate-700 text-white border-slate-800 shadow-2xs'
-                            : 'bg-amber-600 text-white border-amber-700 shadow-2xs'
-                          : grp.isEmpty
-                          ? 'bg-slate-100 text-slate-600 border-slate-300 hover:bg-slate-200'
-                          : 'bg-white text-amber-950 border-amber-300 hover:bg-amber-100'
+                          ? grpTheme
+                            ? `${grpTheme.softBadge} border-transparent shadow-2xs ring-2 ${grpTheme.ringColor}`
+                            : 'bg-slate-700 text-white border-slate-800 shadow-2xs'
+                          : grpTheme
+                          ? `${grpTheme.badgeBg} hover:opacity-90`
+                          : 'bg-slate-100 text-slate-600 border-slate-300 hover:bg-slate-200'
                       }`}
                       title={`${grp.label} — ${grp.viaCount} Via · ${grp.pageCount} Page`}
                     >
+                      {grpTheme && (
+                        <span
+                          className={`w-2 h-2 rounded-full shrink-0 ${
+                            isActive ? 'bg-white' : grpTheme.dotColor
+                          }`}
+                        />
+                      )}
                       <span className="truncate">{grp.label}</span>
                       <span
                         className={`px-1 py-0.2 rounded-full text-[9.5px] font-extrabold tabular-nums shrink-0 ${
                           isActive
                             ? 'bg-white/25 text-white'
-                            : grp.isEmpty
-                            ? 'bg-slate-200 text-slate-700'
-                            : 'bg-amber-100 text-amber-900'
+                            : grpTheme
+                            ? 'bg-white/75 text-slate-800'
+                            : 'bg-slate-200 text-slate-700'
                         }`}
                       >
                         {grp.viaCount}V·{grp.pageCount}P
@@ -2175,6 +2272,7 @@ export const FanpageSheetTable: React.FC<FanpageSheetTableProps> = ({
             <button
               type="button"
               onClick={() => {
+                userToggledGroupByNoteRef.current = true;
                 setGroupByNote(false);
                 setSelectedNoteGroupKey('all');
               }}
@@ -2414,14 +2512,15 @@ export const FanpageSheetTable: React.FC<FanpageSheetTableProps> = ({
                   const isFirstOfVia = viaSpan.isFirst;
                   const isLastOfVia = viaSpan.isLast;
 
+                  const hasColorTheme = themeIndex >= 0;
                   // Border on top: strong green line between staff, clear theme border between vias, subtle dashed within same via
                   const topDividerClass = isFirstOfStaff && index > 0
                     ? 'border-t-2 border-[#2e7d32]'
                     : isFirstOfVia && index > 0
-                    ? (isGroupedVia ? theme.topBorder : 'border-t border-slate-300')
-                    : (isGroupedVia ? theme.innerBorder : 'border-t border-slate-200');
+                    ? (hasColorTheme ? theme.topBorder : 'border-t border-slate-300')
+                    : (hasColorTheme ? theme.innerBorder : 'border-t border-slate-200');
 
-                  const bottomDividerClass = isGroupedVia && isLastOfVia
+                  const bottomDividerClass = hasColorTheme && isLastOfVia
                     ? theme.bottomBorder
                     : 'border-b border-slate-300';
 
@@ -2478,88 +2577,129 @@ export const FanpageSheetTable: React.FC<FanpageSheetTableProps> = ({
                   return (
                     <React.Fragment key={record.id}>
                       {/* 🗂️ HÀNG TIÊU ĐỀ NHÓM GHI CHÚ KHI BẬT CHẾ ĐỘ GOM GHI CHÚ */}
-                      {isFirstOfNoteGroup && (
-                        <tr
-                          className={`select-none border-y-2 ${
-                            currentNoteKey === EMPTY_NOTE_GROUP_KEY
-                              ? 'bg-slate-100 border-slate-300'
-                              : 'bg-gradient-to-r from-amber-100 via-amber-50 to-yellow-50 border-amber-400'
-                          }`}
-                        >
-                          <td colSpan={16} className="px-3 py-1.5">
-                            <div className="flex flex-wrap items-center justify-between gap-2">
-                              <div className="flex items-center flex-wrap gap-2 min-w-0">
-                                <span
-                                  className={`w-6 h-6 rounded-lg flex items-center justify-center shrink-0 border shadow-2xs ${
-                                    currentNoteKey === EMPTY_NOTE_GROUP_KEY
-                                      ? 'bg-slate-500 text-white border-slate-600'
-                                      : 'bg-amber-500 text-white border-amber-600'
-                                  }`}
-                                >
-                                  <StickyNote className="w-3.5 h-3.5" />
-                                </span>
-                                <span
-                                  className={`text-[10px] font-black uppercase tracking-wider shrink-0 ${
-                                    currentNoteKey === EMPTY_NOTE_GROUP_KEY ? 'text-slate-600' : 'text-amber-800'
-                                  }`}
-                                >
-                                  {currentNoteKey === EMPTY_NOTE_GROUP_KEY
-                                    ? noteGroupSource === 'admin'
-                                      ? 'CHƯA CÓ GHI CHÚ ADMIN'
-                                      : 'CHƯA CÓ GHI CHÚ VIA'
-                                    : noteGroupSource === 'admin'
-                                    ? 'NHÓM GHI CHÚ ADMIN:'
-                                    : 'NHÓM GHI CHÚ VIA:'}
-                                </span>
-                                {currentNoteKey !== EMPTY_NOTE_GROUP_KEY && (
-                                  <span className="text-xs sm:text-sm font-black text-amber-950 break-words">
-                                    {noteGroupSummary?.label ||
-                                      getEffectiveGroupNoteForRecord(
-                                        record,
-                                        noteGroupSource,
-                                        viaAdminNotesMap,
-                                        viaSharedNotesMap
-                                      )}
+                      {isFirstOfNoteGroup && (() => {
+                        const isEmptyGroup = currentNoteKey === EMPTY_NOTE_GROUP_KEY;
+                        const noteThemeIdx = isEmptyGroup ? -1 : (noteGroupThemeIndexMap.get(currentNoteKey) ?? -1);
+                        const noteTheme = noteThemeIdx >= 0 ? VIA_THEMES[noteThemeIdx] : null;
+                        return (
+                          <tr
+                            data-note-group-banner={currentNoteKey}
+                            className={`select-none ${
+                              noteTheme
+                                ? `${noteTheme.cellBg} ${noteTheme.topBorder} ${noteTheme.bottomBorder} ${noteTheme.borderLeft}`
+                                : 'bg-slate-100 border-y-2 border-slate-300'
+                            }`}
+                          >
+                            <td colSpan={16} className="p-0">
+                              <div className="sticky left-0 w-full max-w-[min(100%,calc(100vw-4.5rem))] pl-3 pr-4 py-1.5 flex flex-wrap items-center justify-between gap-2">
+                                <div className="flex items-center flex-wrap gap-2 min-w-0">
+                                  <span
+                                    className={`w-6 h-6 rounded-lg flex items-center justify-center shrink-0 shadow-2xs ${
+                                      noteTheme
+                                        ? noteTheme.softBadge
+                                        : 'bg-slate-500 text-white border border-slate-600'
+                                    }`}
+                                  >
+                                    <StickyNote className="w-3.5 h-3.5" />
                                   </span>
-                                )}
-                                {noteGroupSummary && (
-                                  <div className="flex items-center gap-1.5 text-[10.5px] font-bold">
+                                  <span
+                                    className={`text-[10px] font-black uppercase tracking-wider shrink-0 ${
+                                      noteTheme ? noteTheme.chipText : 'text-slate-600'
+                                    }`}
+                                  >
+                                    {isEmptyGroup
+                                      ? noteGroupSource === 'admin'
+                                        ? 'CHƯA CÓ GHI CHÚ ADMIN'
+                                        : 'CHƯA CÓ GHI CHÚ VIA'
+                                      : noteGroupSource === 'admin'
+                                      ? 'NHÓM GHI CHÚ ADMIN:'
+                                      : 'NHÓM GHI CHÚ VIA:'}
+                                  </span>
+                                  {!isEmptyGroup && (
                                     <span
-                                      className={`px-2 py-0.5 rounded-full border tabular-nums ${
-                                        currentNoteKey === EMPTY_NOTE_GROUP_KEY
-                                          ? 'bg-white text-slate-700 border-slate-300'
-                                          : 'bg-white text-amber-950 border-amber-300'
+                                      className={`text-xs sm:text-sm font-black break-words ${
+                                        noteTheme ? noteTheme.chipText : 'text-slate-900'
                                       }`}
                                     >
-                                      {noteGroupSummary.viaCount} Via · {noteGroupSummary.pageCount} Page
+                                      {noteGroupSummary?.label ||
+                                        getEffectiveGroupNoteForRecord(
+                                          record,
+                                          noteGroupSource,
+                                          viaAdminNotesMap,
+                                          viaSharedNotesMap
+                                        )}
                                     </span>
-                                    {noteGroupSummary.staffNames.length > 1 && (
-                                      <span className="px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-800 border border-indigo-200">
-                                        {noteGroupSummary.staffNames.length} NV
+                                  )}
+                                  {noteGroupSummary && (
+                                    <div className="flex items-center gap-1.5 text-[10.5px] font-bold">
+                                      <span
+                                        className={`px-2 py-0.5 rounded-full border tabular-nums ${
+                                          noteTheme
+                                            ? `bg-white/90 ${noteTheme.chipText} border-current/20`
+                                            : 'bg-white text-slate-700 border-slate-300'
+                                        }`}
+                                      >
+                                        {noteGroupSummary.viaCount} Via · {noteGroupSummary.pageCount} Page
                                       </span>
-                                    )}
-                                  </div>
-                                )}
+                                      {noteGroupSummary.staffNames.length > 1 && (
+                                        <span className="px-2 py-0.5 rounded-full bg-white/85 text-indigo-800 border border-indigo-200">
+                                          {noteGroupSummary.staffNames.length} NV
+                                        </span>
+                                      )}
+                                    </div>
+                                  )}
+                                </div>
+                                <div className="flex items-center flex-wrap gap-2 shrink-0">
+                                  {isAdmin && !isEmptyGroup && (
+                                    <div
+                                      className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-white/90 border border-slate-300/80 shadow-2xs"
+                                      title="Chọn màu cho toàn bộ nhóm ghi chú này"
+                                    >
+                                      <Palette className="w-3 h-3 text-slate-500 mr-0.5 shrink-0" />
+                                      {VIA_THEMES.map((t, colorIdx) => {
+                                        const isSelectedColor = noteThemeIdx === colorIdx;
+                                        return (
+                                          <button
+                                            key={t.name}
+                                            type="button"
+                                            data-note-color-key={currentNoteKey}
+                                            data-color-index={colorIdx}
+                                            onClick={() => handleSelectNoteGroupColor(currentNoteKey, colorIdx)}
+                                            className={`w-3.5 h-3.5 rounded-full ${t.dotColor} transition-transform cursor-pointer ${
+                                              isSelectedColor
+                                                ? 'ring-2 ring-slate-900 ring-offset-1 scale-110'
+                                                : 'opacity-75 hover:opacity-100 hover:scale-110'
+                                            }`}
+                                            title={`Đổi màu nhóm sang ${t.name}`}
+                                            aria-label={`Đổi màu nhóm ${noteGroupSummary?.label || currentNoteKey} sang ${t.name}`}
+                                          />
+                                        );
+                                      })}
+                                    </div>
+                                  )}
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setSelectedNoteGroupKey(
+                                        selectedNoteGroupKey === currentNoteKey ? 'all' : currentNoteKey
+                                      )
+                                    }
+                                    className={`px-2 py-0.5 rounded-lg text-[10.5px] font-bold border transition-colors cursor-pointer shrink-0 ${
+                                      selectedNoteGroupKey === currentNoteKey
+                                        ? 'bg-slate-900 text-white border-slate-900'
+                                        : noteTheme
+                                        ? `bg-white hover:bg-white/80 ${noteTheme.chipText} border-current/25`
+                                        : 'bg-white hover:bg-slate-50 text-slate-700 border-slate-300'
+                                    }`}
+                                  >
+                                    {selectedNoteGroupKey === currentNoteKey ? 'Hiện tất cả nhóm' : 'Chỉ xem nhóm này'}
+                                  </button>
+                                </div>
                               </div>
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  setSelectedNoteGroupKey(
-                                    selectedNoteGroupKey === currentNoteKey ? 'all' : currentNoteKey
-                                  )
-                                }
-                                className={`px-2 py-0.5 rounded-lg text-[10.5px] font-bold border transition-colors cursor-pointer shrink-0 ${
-                                  selectedNoteGroupKey === currentNoteKey
-                                    ? 'bg-slate-900 text-white border-slate-900'
-                                    : 'bg-white hover:bg-amber-100 text-amber-900 border-amber-300'
-                                }`}
-                              >
-                                {selectedNoteGroupKey === currentNoteKey ? 'Hiện tất cả nhóm' : 'Chỉ xem nhóm này'}
-                              </button>
-                            </div>
-                          </td>
-                        </tr>
-                      )}
+                            </td>
+                          </tr>
+                        );
+                      })()}
 
                       {/* 🌟 HÀNG TIÊU ĐỀ NHÂN VIÊN NẰM NGANG TRÊN CÙNG MỖI NHÓM NV (CHỈ HIỆN KHI XEM NHIỀU NV CÙNG LÚC ĐỂ TRÁNH TRÙNG BANNER TRÊN) */}
                       {!groupByNote && isFirstOfStaff && !hasSingleStaffBanner && (
@@ -3198,17 +3338,39 @@ export const FanpageSheetTable: React.FC<FanpageSheetTableProps> = ({
                                         const isSaving = savingViaAdminKey === viaKey;
                                         const isSaved = savedViaAdminKey === viaKey;
                                         const pageCountForVia = viaSpan.totalInGroup;
+                                        const cardTheme =
+                                          committedAdminNote && themeIndex >= 0 ? theme : null;
 
                                         return (
-                                          <div className="mt-1 rounded-lg border border-amber-300 bg-amber-50/95 p-1.5 space-y-1 shadow-2xs font-sans">
-                                            <div className="flex items-center justify-between gap-1 text-[9.5px] font-black text-amber-900">
+                                          <div
+                                            className={`mt-1 rounded-lg border p-1.5 space-y-1 shadow-2xs font-sans ${
+                                              cardTheme
+                                                ? `${cardTheme.badgeBg}`
+                                                : 'border-amber-300 bg-amber-50/95'
+                                            }`}
+                                          >
+                                            <div
+                                              className={`flex items-center justify-between gap-1 text-[9.5px] font-black ${
+                                                cardTheme ? cardTheme.chipText : 'text-amber-900'
+                                              }`}
+                                            >
                                               <span className="inline-flex items-center gap-1 min-w-0 truncate">
-                                                <StickyNote className="w-3 h-3 text-amber-600 shrink-0" />
+                                                <StickyNote
+                                                  className={`w-3 h-3 shrink-0 ${
+                                                    cardTheme ? 'opacity-80' : 'text-amber-600'
+                                                  }`}
+                                                />
                                                 <span className="truncate">
                                                   {isAdmin ? 'Ghi chú chung Admin:' : 'Admin ghi chú:'}
                                                 </span>
                                               </span>
-                                              <span className="text-[8.5px] font-bold px-1 py-0.2 rounded bg-amber-100 text-amber-900 border border-amber-300 shrink-0">
+                                              <span
+                                                className={`text-[8.5px] font-bold px-1 py-0.2 rounded border shrink-0 ${
+                                                  cardTheme
+                                                    ? `bg-white/80 ${cardTheme.chipText} border-current/25`
+                                                    : 'bg-amber-100 text-amber-900 border-amber-300'
+                                                }`}
+                                              >
                                                 {isGroupedVia ? `chung ${pageCountForVia} page` : '1 page'}
                                               </span>
                                             </div>
@@ -3243,11 +3405,15 @@ export const FanpageSheetTable: React.FC<FanpageSheetTableProps> = ({
                                                     }
                                                   }}
                                                   placeholder={`Admin ghi chú chung cho ${pageCountForVia} page của via này...`}
-                                                  className="w-full text-[11px] font-semibold bg-white border border-amber-300 focus:border-amber-600 rounded px-1.5 py-1 text-amber-950 placeholder:text-amber-700/50 focus:outline-hidden resize-y leading-snug"
+                                                  className={`w-full text-[11px] font-semibold bg-white border rounded px-1.5 py-1 focus:outline-hidden resize-y leading-snug ${
+                                                    cardTheme
+                                                      ? `${cardTheme.chipText} border-current/25 focus:border-current placeholder:text-slate-400`
+                                                      : 'border-amber-300 focus:border-amber-600 text-amber-950 placeholder:text-amber-700/50'
+                                                  }`}
                                                   title="Chỉ Admin được sửa. Ghi chú này tự đồng bộ cho mọi page thuộc cùng UID Via (Ctrl+Enter hoặc rời ô để lưu)."
                                                 />
                                                 <div className="flex items-center justify-between gap-1 text-[9px] font-bold">
-                                                  <span className="text-amber-800/80">
+                                                  <span className={cardTheme ? `${cardTheme.chipText} opacity-75` : 'text-amber-800/80'}>
                                                     {isSaving
                                                       ? 'Đang lưu...'
                                                       : isSaved
@@ -3264,7 +3430,11 @@ export const FanpageSheetTable: React.FC<FanpageSheetTableProps> = ({
                                                         onClick={() => {
                                                           void commitViaAdminNote(record.viaUid, record.id);
                                                         }}
-                                                        className="px-1.5 py-0.5 rounded bg-amber-600 hover:bg-amber-700 text-white text-[9px] font-extrabold cursor-pointer"
+                                                        className={`px-1.5 py-0.5 rounded text-[9px] font-extrabold cursor-pointer ${
+                                                          cardTheme
+                                                            ? cardTheme.softBadge
+                                                            : 'bg-amber-600 hover:bg-amber-700 text-white'
+                                                        }`}
                                                       >
                                                         Lưu
                                                       </button>
@@ -3290,7 +3460,13 @@ export const FanpageSheetTable: React.FC<FanpageSheetTableProps> = ({
                                                 </div>
                                               </>
                                             ) : committedAdminNote ? (
-                                              <div className="text-[11px] font-semibold text-amber-950 whitespace-pre-wrap break-words leading-snug bg-amber-100/60 border border-amber-200/80 rounded px-1.5 py-1">
+                                              <div
+                                                className={`text-[11px] font-semibold whitespace-pre-wrap break-words leading-snug rounded px-1.5 py-1 border ${
+                                                  cardTheme
+                                                    ? `bg-white/75 ${cardTheme.chipText} border-current/20`
+                                                    : 'text-amber-950 bg-amber-100/60 border-amber-200/80'
+                                                }`}
+                                              >
                                                 {committedAdminNote}
                                               </div>
                                             ) : (
