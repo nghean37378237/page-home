@@ -28,6 +28,7 @@
         "viaErrorNote": { "type": "string", "maxLength": 500 },
         "isViaFixed": { "type": "boolean" },
         "viaSharedNote": { "type": "string", "maxLength": 500 },
+        "viaAdminNote": { "type": "string", "maxLength": 500 },
         "viaTransferStatus": { "type": "string", "maxLength": 50 },
         "viaTransferNote": { "type": "string", "maxLength": 500 },
         "viaTransferColor": { "type": "string", "maxLength": 50 },

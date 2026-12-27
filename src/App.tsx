@@ -134,6 +134,7 @@ import { MoviesHd4kStoryTab } from './components/MoviesHd4kStoryTab';
 import { getCleanBmName, parseFullVia, parseSupplementalViaInput, buildFullViaString } from './utils/helpers';
 import { sanitizeGroupDisplayOrder, areGroupOrdersEqual } from './utils/groupOrderHelper';
 import { findMatchingAccountForUser, scopeGroupRecordsForUser } from './utils/groupAccessHelper';
+import { applyViaAdminNoteToRecords } from './utils/viaAdminNoteHelper';
 import { FileSpreadsheet, KeyRound, RotateCw, Cloud, Globe, Users, Upload, Plus, Network, UserCheck, X, CheckCircle2, RefreshCw, DollarSign, ChevronLeft, ChevronRight, ChevronDown, Layers, Contact, Image as ImageIcon, BarChart3, PenTool, BookOpen } from 'lucide-react';
 
 // Helper chuẩn hóa UID để so khớp chính xác giữa Quản Lý Page và Quản Lý Full Via
@@ -1399,6 +1400,7 @@ export default function App() {
           const rStaff = r.staffName.toLowerCase();
           const rNote = getCleanBmName(r.bmNote).toLowerCase();
           const rTransfer = (r.viaTransferNote || '').toLowerCase();
+          const rViaAdminNote = (r.viaAdminNote || '').toLowerCase();
 
           const matchedAny = searchTokens.some(({ fullLine, uidToken }) => {
             if (uidToken && rVia.includes(uidToken)) return true;
@@ -1408,7 +1410,8 @@ export default function App() {
               rFull.includes(fullLine) ||
               rStaff.includes(fullLine) ||
               rNote.includes(fullLine) ||
-              rTransfer.includes(fullLine)
+              rTransfer.includes(fullLine) ||
+              rViaAdminNote.includes(fullLine)
             );
           });
 
@@ -3102,6 +3105,17 @@ export default function App() {
     if (matchingVias.length > 0) {
       await batchSaveCloudVias(matchingVias);
     }
+  };
+
+  // Handler for Admin-only "Ghi chú chung Admin cho tất cả các page chung 1 via"
+  const handleUpdateViaAdminNoteForAll = async (viaUid: string, rawNote: string) => {
+    if (currentUser.role !== 'admin') return;
+    const { updatedRecords, changed } = applyViaAdminNoteToRecords(records, viaUid, rawNote);
+    if (!changed) return;
+
+    const updatedById = new Map(updatedRecords.map((r) => [r.id, r]));
+    setRecords((prev) => prev.map((r) => updatedById.get(r.id) ?? r));
+    await batchSaveCloudPageRecords(updatedRecords);
   };
 
   const handleUpdateViaUidForAll = async (oldUid: string, newUid: string) => {
@@ -5376,6 +5390,7 @@ export default function App() {
                       onToggleViaError={handleToggleViaError}
                       onToggleViaFixed={handleToggleViaFixed}
                       onUpdateViaSharedNoteForAll={handleUpdateViaSharedNoteForAll}
+                      onUpdateViaAdminNoteForAll={handleUpdateViaAdminNoteForAll}
                       onUpdateViaReportNote={handleUpdateViaReportNoteFromPage}
                       onUpdateViaUidForAll={handleUpdateViaUidForAll}
                       onUpdateStaffNameForAll={handleUpdateStaffNameForAll}

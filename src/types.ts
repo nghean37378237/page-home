@@ -181,6 +181,7 @@ export interface PageRecord {
   viaErrorNote?: string;
   isViaFixed?: boolean; // Admin đã sửa lỗi và thay via mới -> bôi màu xanh lá để dễ phân biệt
   viaSharedNote?: string; // Ô ghi chú chung cho 2 hay 3 page chung 1 via (chung cho cả via)
+  viaAdminNote?: string; // Ô ghi chú riêng của Admin dùng chung cho tất cả page chung 1 via
 
   // Ghi chú màu tiến độ đổi Via / xử lý via lỗi của Admin (Yêu cầu mới)
   viaTransferStatus?: ViaTransferStatus; // Trạng thái đổi via: 'none' | 'pending' | 'adding' | 'invited' | 'waiting' | 'completed' | 'failed'

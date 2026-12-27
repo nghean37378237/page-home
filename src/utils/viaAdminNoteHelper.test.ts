@@ -1,0 +1,157 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import type { PageRecord } from '../types';
+import {
+  MAX_VIA_ADMIN_NOTE_LENGTH,
+  normalizeViaAdminNoteKey,
+  sanitizeViaAdminNote,
+  buildViaAdminNoteMap,
+  resolveViaAdminNote,
+  applyViaAdminNoteToRecords,
+  EMPTY_NOTE_GROUP_KEY,
+  normalizeNoteGroupKey,
+  summarizeViaNoteGroups,
+  groupAndSortRecordsByViaNote,
+} from './viaAdminNoteHelper';
+
+function makePage(overrides: Partial<PageRecord>): PageRecord {
+  return {
+    id: overrides.id ?? 'p1',
+    staffName: overrides.staffName ?? 'MS.LY',
+    viaUid: overrides.viaUid ?? '100058675316160',
+    pageName: overrides.pageName ?? 'Action Overload',
+    pageLink: overrides.pageLink ?? 'https://facebook.com/p1',
+    status: overrides.status ?? 'Đề Xuất',
+    date: overrides.date ?? '7/12',
+    blockStatus: overrides.blockStatus ?? 'Không Chặn',
+    postingMethod: overrides.postingMethod ?? 'Đăng Tay',
+    interaction: overrides.interaction ?? 'TỐT',
+    bmNote: overrides.bmNote ?? '',
+    targetPosts: overrides.targetPosts ?? 3,
+    actualPosts: overrides.actualPosts ?? 1,
+    isCompleted: overrides.isCompleted ?? false,
+    viaSharedNote: overrides.viaSharedNote,
+    viaAdminNote: overrides.viaAdminNote,
+  };
+}
+
+test('normalizeViaAdminNoteKey trims, lowercases, and strips full-via suffix', () => {
+  assert.equal(normalizeViaAdminNoteKey('  100058675316160|PASS|2FA  '), '100058675316160');
+  assert.equal(normalizeViaAdminNoteKey('ABC-Uid'), 'abc-uid');
+  assert.equal(normalizeViaAdminNoteKey('   '), '');
+  assert.equal(normalizeViaAdminNoteKey(undefined), '');
+});
+
+test('sanitizeViaAdminNote normalizes CRLF, trims, and enforces 500-char limit', () => {
+  assert.equal(sanitizeViaAdminNote('  Line 1\r\nLine 2  '), 'Line 1\nLine 2');
+  assert.equal(sanitizeViaAdminNote('   \n  '), '');
+  const longText = 'A'.repeat(MAX_VIA_ADMIN_NOTE_LENGTH + 45);
+  const sanitized = sanitizeViaAdminNote(longText);
+  assert.equal(sanitized.length, MAX_VIA_ADMIN_NOTE_LENGTH);
+});
+
+test('buildViaAdminNoteMap and resolveViaAdminNote pick non-empty note across sibling pages', () => {
+  const records = [
+    makePage({ id: 'p1', viaUid: '100058675316160', viaAdminNote: '' }),
+    makePage({ id: 'p2', viaUid: '100058675316160', viaAdminNote: 'Via ưu tiên giữ đề xuất' }),
+    makePage({ id: 'p3', viaUid: '100058675316160' }),
+    makePage({ id: 'p4', viaUid: '999999', viaAdminNote: 'Via khác' }),
+  ];
+
+  const map = buildViaAdminNoteMap(records);
+  assert.equal(map.get('100058675316160'), 'Via ưu tiên giữ đề xuất');
+  assert.equal(map.get('999999'), 'Via khác');
+  assert.equal(resolveViaAdminNote(records, '100058675316160|pass|2fa'), 'Via ưu tiên giữ đề xuất');
+  assert.equal(resolveViaAdminNote(records, '111111'), '');
+});
+
+test('applyViaAdminNoteToRecords syncs all pages under the same Via and skips no-op writes', () => {
+  const records = [
+    makePage({ id: 'p1', viaUid: '100058675316160', viaSharedNote: 'PGAE CB1', viaAdminNote: '' }),
+    makePage({ id: 'p2', viaUid: '100058675316160|pass|2fa', viaSharedNote: 'PGAE CB1', viaAdminNote: 'Cũ' }),
+    makePage({ id: 'p3', viaUid: '100058675316160', viaAdminNote: 'Ghi chú mới' }),
+    makePage({ id: 'p4', viaUid: '222222', viaAdminNote: 'Giữ nguyên' }),
+  ];
+
+  const result = applyViaAdminNoteToRecords(records, '100058675316160', '  Ghi chú mới  ');
+  assert.equal(result.changed, true);
+  assert.equal(result.matchedCount, 3);
+  assert.equal(result.sanitizedNote, 'Ghi chú mới');
+  assert.deepEqual(
+    result.updatedRecords.map((r) => r.id),
+    ['p1', 'p2']
+  );
+  // Does not clobber existing viaSharedNote
+  assert.equal(result.updatedRecords[0].viaSharedNote, 'PGAE CB1');
+  assert.equal(result.updatedRecords[0].viaAdminNote, 'Ghi chú mới');
+
+  // Re-applying identical note produces zero writes
+  const updatedAll = records.map((r) => result.updatedRecords.find((u) => u.id === r.id) ?? r);
+  const noopResult = applyViaAdminNoteToRecords(updatedAll, '100058675316160', 'Ghi chú mới');
+  assert.equal(noopResult.changed, false);
+  assert.equal(noopResult.updatedRecords.length, 0);
+});
+
+test('applyViaAdminNoteToRecords ignores empty Via UID safely', () => {
+  const records = [makePage({ id: 'p1', viaUid: '' })];
+  const result = applyViaAdminNoteToRecords(records, '   ', 'Admin note');
+  assert.equal(result.changed, false);
+  assert.equal(result.matchedCount, 0);
+  assert.equal(result.updatedRecords.length, 0);
+});
+
+test('normalizeNoteGroupKey collapses whitespace/case and maps blank notes to empty bucket', () => {
+  assert.equal(normalizeNoteGroupKey('  PAGE   CB1\n '), 'page cb1');
+  assert.equal(normalizeNoteGroupKey('page cb1'), 'page cb1');
+  assert.equal(normalizeNoteGroupKey('   '), EMPTY_NOTE_GROUP_KEY);
+  assert.equal(normalizeNoteGroupKey(undefined), EMPTY_NOTE_GROUP_KEY);
+});
+
+test('summarizeViaNoteGroups puts shared multi-Via notes first and empty notes last', () => {
+  const records = [
+    makePage({ id: 'p1', viaUid: '1001', staffName: 'MS.LY', viaAdminNote: '' }),
+    makePage({ id: 'p2', viaUid: '2001', staffName: 'MS.LY', viaAdminNote: 'Single Note' }),
+    makePage({ id: 'p3', viaUid: '3001', staffName: 'MS.LY', viaAdminNote: 'PAGE CB1' }),
+    makePage({ id: 'p4', viaUid: '3001', staffName: 'MS.LY', viaAdminNote: '' }),
+    makePage({ id: 'p5', viaUid: '4001', staffName: 'MS.HUYEN', viaAdminNote: 'page   cb1' }),
+  ];
+
+  const summaries = summarizeViaNoteGroups(records, 'admin');
+  assert.deepEqual(
+    summaries.map((s) => ({ key: s.key, viaCount: s.viaCount, pageCount: s.pageCount, isEmpty: s.isEmpty })),
+    [
+      { key: 'page cb1', viaCount: 2, pageCount: 3, isEmpty: false },
+      { key: 'single note', viaCount: 1, pageCount: 1, isEmpty: false },
+      { key: EMPTY_NOTE_GROUP_KEY, viaCount: 1, pageCount: 1, isEmpty: true },
+    ]
+  );
+  assert.deepEqual(summaries[0].staffNames.sort(), ['MS.HUYEN', 'MS.LY']);
+});
+
+test('groupAndSortRecordsByViaNote keeps sibling Via pages contiguous and filters by selectedGroupKey', () => {
+  const records = [
+    makePage({ id: 'p1', viaUid: '1001', staffName: 'MS.LY', viaAdminNote: '' }),
+    makePage({ id: 'p2', viaUid: '3001', staffName: 'MS.LY', viaAdminNote: 'PAGE CB1' }),
+    makePage({ id: 'p3', viaUid: '4001', staffName: 'MS.HUYEN', viaAdminNote: 'page cb1' }),
+    makePage({ id: 'p4', viaUid: '3001', staffName: 'MS.LY', viaAdminNote: '' }),
+    makePage({ id: 'p5', viaUid: '2001', staffName: 'MS.LY', viaSharedNote: 'PGAE CB1' }),
+  ];
+
+  const groupedAdmin = groupAndSortRecordsByViaNote(records, 'admin');
+  assert.deepEqual(
+    groupedAdmin.map((r) => r.id),
+    ['p2', 'p4', 'p3', 'p1', 'p5']
+  );
+
+  const onlyPageCb1 = groupAndSortRecordsByViaNote(records, 'admin', undefined, undefined, {
+    selectedGroupKey: 'page cb1',
+  });
+  assert.deepEqual(
+    onlyPageCb1.map((r) => r.id),
+    ['p2', 'p4', 'p3']
+  );
+
+  const groupedShared = groupAndSortRecordsByViaNote(records, 'shared');
+  assert.equal(groupedShared[0].id, 'p5');
+});
+

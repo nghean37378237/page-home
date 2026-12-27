@@ -40,6 +40,7 @@ import {
   Users,
   X,
   SlidersHorizontal,
+  StickyNote,
 } from 'lucide-react';
 import {
   PageRecord,
@@ -79,6 +80,19 @@ import {
   parseSupplementalViaInput,
   buildFullViaString,
 } from '../utils/helpers';
+import {
+  MAX_VIA_ADMIN_NOTE_LENGTH,
+  normalizeViaAdminNoteKey,
+  sanitizeViaAdminNote,
+  buildViaAdminNoteMap,
+  NoteGroupSource,
+  EMPTY_NOTE_GROUP_KEY,
+  normalizeNoteGroupKey,
+  buildViaSharedNoteMap,
+  getEffectiveGroupNoteForRecord,
+  summarizeViaNoteGroups,
+  groupAndSortRecordsByViaNote,
+} from '../utils/viaAdminNoteHelper';
 
 export interface ViaTheme {
   name: string;
@@ -325,6 +339,7 @@ interface FanpageSheetTableProps {
   onToggleViaError?: (viaUid: string, isError: boolean, recordId?: string) => void;
   onToggleViaFixed?: (viaUid: string, isFixed: boolean, recordId?: string) => void;
   onUpdateViaSharedNoteForAll?: (viaUid: string, sharedNote: string) => void;
+  onUpdateViaAdminNoteForAll?: (viaUid: string, adminNote: string) => Promise<void> | void;
   onUpdateViaReportNote?: (viaUid: string, reportNote: string, record: PageRecord) => void;
   onUpdateRecord: (id: string, updates: Partial<PageRecord>) => void;
   onUpdateViaUidForAll?: (oldUid: string, newUid: string) => void;
@@ -383,6 +398,7 @@ export const FanpageSheetTable: React.FC<FanpageSheetTableProps> = ({
   onToggleViaError,
   onToggleViaFixed,
   onUpdateViaSharedNoteForAll,
+  onUpdateViaAdminNoteForAll,
   onUpdateViaReportNote,
   onUpdateRecord,
   onUpdateViaUidForAll,
@@ -400,6 +416,7 @@ export const FanpageSheetTable: React.FC<FanpageSheetTableProps> = ({
   onFetchPagesForVia,
   onAcknowledgeNewTransfer,
 }) => {
+  const isAdmin = currentUser.role === 'admin';
   const [copiedViaId, setCopiedViaId] = useState<string | null>(null);
   const [copyToast, setCopyToast] = useState<string | null>(null);
   const scrollContainerRef = useRef<HTMLDivElement>(null);
@@ -421,6 +438,11 @@ export const FanpageSheetTable: React.FC<FanpageSheetTableProps> = ({
   const [filterViaType, setFilterViaType] = useState<
     'all' | 'multi' | 'single' | 'unassigned' | 'new_transfer'
   >('all');
+
+  // Chế độ gom các Via & Page có cùng ghi chú vào 1 nhóm cho dễ nhìn
+  const [groupByNote, setGroupByNote] = useState<boolean>(false);
+  const [noteGroupSource, setNoteGroupSource] = useState<NoteGroupSource>('admin');
+  const [selectedNoteGroupKey, setSelectedNoteGroupKey] = useState<string>('all');
 
   // Lọc nhanh theo nhân viên (Staff Scope Pill)
   const [selectedStaff, setSelectedStaff] = useState<string>('all');
@@ -640,13 +662,107 @@ export const FanpageSheetTable: React.FC<FanpageSheetTableProps> = ({
     setCollapsedStaffSet(new Set());
   };
 
+  // Map to synchronize shared note for all pages under the same Via
+  const viaSharedNotesMap = useMemo(() => {
+    return buildViaSharedNoteMap(records);
+  }, [records]);
+
+  // Map to synchronize Admin-only shared note for all pages under the same Via
+  const viaAdminNotesMap = useMemo(() => {
+    const pool = allRecords && allRecords.length > 0 ? allRecords : records;
+    return buildViaAdminNoteMap(pool);
+  }, [allRecords, records]);
+
+  // Reset selected note group when scope or source changes
+  useEffect(() => {
+    setSelectedNoteGroupKey('all');
+  }, [noteGroupSource, selectedStaff, activeStaffFilter]);
+
+  const matchesViaTypeFilter = (r: PageRecord, viaCountMap: Map<string, number>): boolean => {
+    if (filterViaType === 'all') return true;
+    if (filterViaType === 'new_transfer') {
+      if (isAdminWaitingPool(r.staffName)) return false;
+      const uLower = (r.viaUid || '').split('|')[0].trim().toLowerCase();
+      const matchedV = existingVias?.find(
+        (v) => (v.uid || '').split('|')[0].trim().toLowerCase() === uLower
+      );
+      return Boolean(
+        r.isNewlyTransferred ||
+          matchedV?.isNewlyTransferred ||
+          matchedV?.pageUpdateStatus === 'pending'
+      );
+    }
+    const v = r.viaUid.trim();
+    if (filterViaType === 'unassigned') return !v;
+    if (!v) return false;
+    const cnt = viaCountMap.get(v) || 0;
+    if (filterViaType === 'multi') return cnt > 1;
+    if (filterViaType === 'single') return cnt === 1;
+    return true;
+  };
+
+  // Summary of non-empty Admin note groups (for toolbar badge)
+  const adminNoteGroupCount = useMemo(() => {
+    const baseRecs = selectedStaff === 'all'
+      ? records
+      : records.filter((r) => r.staffName.trim().toLowerCase() === selectedStaff.trim().toLowerCase());
+    return summarizeViaNoteGroups(baseRecs, 'admin', viaAdminNotesMap, viaSharedNotesMap).filter(
+      (g) => !g.isEmpty
+    ).length;
+  }, [records, selectedStaff, viaAdminNotesMap, viaSharedNotesMap]);
+
+  // Summary of active note groups (for chip bar and group header banners)
+  const noteGroupSummaries = useMemo(() => {
+    const baseRecs = selectedStaff === 'all'
+      ? records
+      : records.filter((r) => r.staffName.trim().toLowerCase() === selectedStaff.trim().toLowerCase());
+    const viaCountMap = new Map<string, number>();
+    records.forEach((r) => {
+      const v = r.viaUid.trim();
+      if (v) viaCountMap.set(v, (viaCountMap.get(v) || 0) + 1);
+    });
+    const filteredBase = baseRecs.filter((r) => matchesViaTypeFilter(r, viaCountMap));
+    return summarizeViaNoteGroups(filteredBase, noteGroupSource, viaAdminNotesMap, viaSharedNotesMap);
+  }, [records, selectedStaff, filterViaType, existingVias, noteGroupSource, viaAdminNotesMap, viaSharedNotesMap]);
+
+  const noteGroupSummaryMap = useMemo(() => {
+    const map = new Map<string, (typeof noteGroupSummaries)[number]>();
+    noteGroupSummaries.forEach((s) => map.set(s.key, s));
+    return map;
+  }, [noteGroupSummaries]);
+
   // Group records so all rows of the same Staff stay contiguous,
   // and within each Staff, all rows of the same Via stay contiguous.
-  // Supports collapsible staff accordion and per-staff pagination.
+  // When groupByNote is active, Vias sharing the same note are grouped together across the visible scope.
   const { displayItems, totalRecordCount, staffPages } = useMemo(() => {
     const baseRecs = selectedStaff === 'all'
       ? records
       : records.filter((r) => r.staffName.trim().toLowerCase() === selectedStaff.trim().toLowerCase());
+
+    if (groupByNote) {
+      const viaCountMap = new Map<string, number>();
+      records.forEach((r) => {
+        const v = r.viaUid.trim();
+        if (v) viaCountMap.set(v, (viaCountMap.get(v) || 0) + 1);
+      });
+      const filteredBase = baseRecs.filter((r) => matchesViaTypeFilter(r, viaCountMap));
+      const groupedRecs = groupAndSortRecordsByViaNote(
+        filteredBase,
+        noteGroupSource,
+        viaAdminNotesMap,
+        viaSharedNotesMap,
+        {
+          selectedGroupKey: selectedNoteGroupKey,
+          multiViaFirst: sortMode === 'multi-first',
+        }
+      );
+      const items: SheetRowItem[] = groupedRecs.map((r) => ({ isCollapsedStaff: false, record: r }));
+      return {
+        displayItems: items,
+        totalRecordCount: groupedRecs.length,
+        staffPages: [],
+      };
+    }
 
     const staffMap = new Map<string, PageRecord[]>();
     baseRecs.forEach((r) => {
@@ -797,10 +913,23 @@ export const FanpageSheetTable: React.FC<FanpageSheetTableProps> = ({
     });
 
     return { displayItems: items, totalRecordCount: countTotal, staffPages: staffPagesList };
-  }, [records, selectedStaff, collapsedStaffSet, sortMode, filterViaType, errorViaUids, existingVias]);
+  }, [
+    records,
+    selectedStaff,
+    collapsedStaffSet,
+    sortMode,
+    filterViaType,
+    errorViaUids,
+    existingVias,
+    groupByNote,
+    noteGroupSource,
+    selectedNoteGroupKey,
+    viaAdminNotesMap,
+    viaSharedNotesMap,
+  ]);
 
-  // Phân trang (Hỗ trợ phân trang theo Tên Nhân Viên khi ở chế độ Xem Tất Cả)
-  const isStaffPaginationActive = !hideStaffColumn && pageSize === 'staff' && staffPages.length > 0;
+  // Phân trang (Hỗ trợ phân trang theo Tên Nhân Viên khi ở chế độ Xem Tất Cả và không gom theo ghi chú)
+  const isStaffPaginationActive = !groupByNote && !hideStaffColumn && pageSize === 'staff' && staffPages.length > 0;
   const totalItems = displayItems.length;
   const totalPages = isStaffPaginationActive
     ? Math.max(1, staffPages.length)
@@ -810,7 +939,7 @@ export const FanpageSheetTable: React.FC<FanpageSheetTableProps> = ({
 
   useEffect(() => {
     setCurrentPage(1);
-  }, [filterViaType, sortMode, selectedStaff, activeStaffFilter, pageSize]);
+  }, [filterViaType, sortMode, selectedStaff, activeStaffFilter, pageSize, groupByNote, noteGroupSource, selectedNoteGroupKey]);
 
   useEffect(() => {
     if (currentPage > totalPages) {
@@ -841,17 +970,48 @@ export const FanpageSheetTable: React.FC<FanpageSheetTableProps> = ({
     return displayItems.slice(startIndex, endIndex);
   }, [isStaffPaginationActive, currentStaffPage, displayItems, startIndex, endIndex]);
 
-  // Map to synchronize shared note for all pages under the same Via
-  const viaSharedNotesMap = useMemo(() => {
-    const map = new Map<string, string>();
-    records.forEach((r) => {
-      const uid = r.viaUid.trim().toLowerCase();
-      if (uid && r.viaSharedNote) {
-        map.set(uid, r.viaSharedNote);
+  // Draft state for Admin shared Via notes (save on blur / Ctrl+Enter / Save button)
+  const [viaAdminNoteDrafts, setViaAdminNoteDrafts] = useState<Record<string, string>>({});
+  const [savingViaAdminKey, setSavingViaAdminKey] = useState<string | null>(null);
+  const [savedViaAdminKey, setSavedViaAdminKey] = useState<string | null>(null);
+
+  const commitViaAdminNote = async (viaUid: string, recordId: string, rawDraft?: string) => {
+    if (currentUser.role !== 'admin') return;
+    const key = normalizeViaAdminNoteKey(viaUid);
+    if (!key) return;
+    const existing = viaAdminNotesMap.get(key) ?? '';
+    const candidate = rawDraft !== undefined ? rawDraft : viaAdminNoteDrafts[key];
+    if (candidate === undefined) return;
+    const sanitized = sanitizeViaAdminNote(candidate);
+    if (sanitized === existing) {
+      setViaAdminNoteDrafts((prev) => {
+        if (!(key in prev)) return prev;
+        const next = { ...prev };
+        delete next[key];
+        return next;
+      });
+      return;
+    }
+    setSavingViaAdminKey(key);
+    try {
+      if (onUpdateViaAdminNoteForAll) {
+        await onUpdateViaAdminNoteForAll(viaUid, sanitized);
+      } else {
+        onUpdateRecord(recordId, { viaAdminNote: sanitized });
       }
-    });
-    return map;
-  }, [records]);
+      setViaAdminNoteDrafts((prev) => {
+        const next = { ...prev };
+        delete next[key];
+        return next;
+      });
+      setSavedViaAdminKey(key);
+      window.setTimeout(() => {
+        setSavedViaAdminKey((curr) => (curr === key ? null : curr));
+      }, 1800);
+    } finally {
+      setSavingViaAdminKey((curr) => (curr === key ? null : curr));
+    }
+  };
 
   // Map UID -> FullViaItem from Quản Trị Full Via (Bảng 4)
   const viaMapByUid = useMemo(() => {
@@ -1302,6 +1462,40 @@ export const FanpageSheetTable: React.FC<FanpageSheetTableProps> = ({
 
           <button
             type="button"
+            id="btn-group-by-note-toggle"
+            onClick={() => {
+              setGroupByNote((prev) => {
+                const next = !prev;
+                if (!next) {
+                  setSelectedNoteGroupKey('all');
+                } else if (adminNoteGroupCount === 0) {
+                  setNoteGroupSource('admin');
+                }
+                return next;
+              });
+            }}
+            className={`inline-flex items-center gap-1 h-7 px-2.5 rounded-lg text-[11px] font-bold border transition-all cursor-pointer whitespace-nowrap shadow-2xs ${
+              groupByNote
+                ? 'bg-amber-500 text-white border-amber-600 ring-1 ring-amber-300'
+                : 'bg-amber-50 hover:bg-amber-100 text-amber-900 border-amber-300'
+            }`}
+            title="Gom các Via có cùng ghi chú vào chung 1 nhóm cho dễ nhìn"
+          >
+            <StickyNote className={`w-3.5 h-3.5 ${groupByNote ? 'text-white' : 'text-amber-600'}`} />
+            <span>Gom ghi chú</span>
+            {adminNoteGroupCount > 0 && (
+              <span
+                className={`px-1 py-0.2 rounded-full text-[9.5px] font-extrabold tabular-nums ${
+                  groupByNote ? 'bg-white/25 text-white' : 'bg-amber-200/90 text-amber-950'
+                }`}
+              >
+                {adminNoteGroupCount}
+              </span>
+            )}
+          </button>
+
+          <button
+            type="button"
             id="btn-posting-stats-modal-open"
             onClick={() => setIsPostingStatsModalOpen(true)}
             className="inline-flex items-center gap-1.5 h-7 px-2.5 rounded-lg border text-[11px] font-semibold transition-colors cursor-pointer bg-white hover:bg-slate-50 text-slate-700 border-slate-200 whitespace-nowrap tabular-nums"
@@ -1539,9 +1733,13 @@ export const FanpageSheetTable: React.FC<FanpageSheetTableProps> = ({
                     <div className="grid grid-cols-2 gap-1 bg-slate-100 p-0.5 rounded-lg border border-slate-200">
                       <button
                         type="button"
-                        onClick={() => setSortMode('multi-first')}
+                        onClick={() => {
+                          setGroupByNote(false);
+                          setSelectedNoteGroupKey('all');
+                          setSortMode('multi-first');
+                        }}
                         className={`py-1 rounded-md text-[11px] font-semibold transition-colors cursor-pointer ${
-                          sortMode === 'multi-first'
+                          !groupByNote && sortMode === 'multi-first'
                             ? 'bg-white text-emerald-800 shadow-2xs'
                             : 'text-slate-600 hover:text-slate-900'
                         }`}
@@ -1550,9 +1748,13 @@ export const FanpageSheetTable: React.FC<FanpageSheetTableProps> = ({
                       </button>
                       <button
                         type="button"
-                        onClick={() => setSortMode('natural')}
+                        onClick={() => {
+                          setGroupByNote(false);
+                          setSelectedNoteGroupKey('all');
+                          setSortMode('natural');
+                        }}
                         className={`py-1 rounded-md text-[11px] font-semibold transition-colors cursor-pointer ${
-                          sortMode === 'natural'
+                          !groupByNote && sortMode === 'natural'
                             ? 'bg-white text-slate-900 shadow-2xs'
                             : 'text-slate-600 hover:text-slate-900'
                         }`}
@@ -1560,6 +1762,21 @@ export const FanpageSheetTable: React.FC<FanpageSheetTableProps> = ({
                         Thứ tự gốc
                       </button>
                     </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setGroupByNote(true);
+                        setIsDisplayMenuOpen(false);
+                      }}
+                      className={`w-full py-1 px-2 rounded-lg text-[11px] font-bold border transition-colors cursor-pointer inline-flex items-center justify-center gap-1.5 ${
+                        groupByNote
+                          ? 'bg-amber-500 text-white border-amber-600 shadow-2xs'
+                          : 'bg-amber-50 text-amber-900 border-amber-300 hover:bg-amber-100'
+                      }`}
+                    >
+                      <StickyNote className="w-3 h-3" />
+                      <span>Gom theo ghi chú (cùng ghi chú 1 chỗ)</span>
+                    </button>
                   </div>
 
                   {/* Chiều cao khung bảng */}
@@ -1877,6 +2094,99 @@ export const FanpageSheetTable: React.FC<FanpageSheetTableProps> = ({
           );
         })()}
 
+        {/* 🗂️ THANH GOM NHÓM GHI CHÚ (HIỆN KHI BẬT "GOM GHI CHÚ") */}
+        {groupByNote && (
+          <div className="px-3 py-2 bg-amber-50/90 border-b border-amber-300 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="flex items-center flex-wrap gap-1.5 min-w-0 flex-1">
+              <div className="inline-flex items-center bg-white p-0.5 rounded-lg border border-amber-300 shrink-0 shadow-2xs">
+                <button
+                  type="button"
+                  onClick={() => setNoteGroupSource('admin')}
+                  className={`px-2 py-0.5 rounded-md text-[10.5px] font-bold transition-colors cursor-pointer whitespace-nowrap ${
+                    noteGroupSource === 'admin'
+                      ? 'bg-amber-500 text-white shadow-2xs'
+                      : 'text-amber-900 hover:bg-amber-50'
+                  }`}
+                >
+                  Ghi chú Admin
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setNoteGroupSource('shared')}
+                  className={`px-2 py-0.5 rounded-md text-[10.5px] font-bold transition-colors cursor-pointer whitespace-nowrap ${
+                    noteGroupSource === 'shared'
+                      ? 'bg-emerald-600 text-white shadow-2xs'
+                      : 'text-slate-700 hover:bg-emerald-50'
+                  }`}
+                >
+                  Ghi chú Via
+                </button>
+              </div>
+
+              <div className="flex items-center gap-1 overflow-x-auto scrollbar-thin py-0.5 min-w-0 flex-1">
+                <button
+                  type="button"
+                  onClick={() => setSelectedNoteGroupKey('all')}
+                  className={`px-2 py-0.5 rounded-lg text-[10.5px] font-bold border transition-colors cursor-pointer shrink-0 tabular-nums ${
+                    selectedNoteGroupKey === 'all'
+                      ? 'bg-slate-900 text-white border-slate-900 shadow-2xs'
+                      : 'bg-white text-slate-700 border-amber-200 hover:bg-amber-100'
+                  }`}
+                >
+                  Tất cả ({noteGroupSummaries.filter((g) => !g.isEmpty).length} nhóm)
+                </button>
+
+                {noteGroupSummaries.map((grp) => {
+                  const isActive = selectedNoteGroupKey === grp.key;
+                  return (
+                    <button
+                      key={grp.key}
+                      type="button"
+                      onClick={() => setSelectedNoteGroupKey(isActive ? 'all' : grp.key)}
+                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[10.5px] font-bold border transition-colors cursor-pointer shrink-0 max-w-[260px] ${
+                        isActive
+                          ? grp.isEmpty
+                            ? 'bg-slate-700 text-white border-slate-800 shadow-2xs'
+                            : 'bg-amber-600 text-white border-amber-700 shadow-2xs'
+                          : grp.isEmpty
+                          ? 'bg-slate-100 text-slate-600 border-slate-300 hover:bg-slate-200'
+                          : 'bg-white text-amber-950 border-amber-300 hover:bg-amber-100'
+                      }`}
+                      title={`${grp.label} — ${grp.viaCount} Via · ${grp.pageCount} Page`}
+                    >
+                      <span className="truncate">{grp.label}</span>
+                      <span
+                        className={`px-1 py-0.2 rounded-full text-[9.5px] font-extrabold tabular-nums shrink-0 ${
+                          isActive
+                            ? 'bg-white/25 text-white'
+                            : grp.isEmpty
+                            ? 'bg-slate-200 text-slate-700'
+                            : 'bg-amber-100 text-amber-900'
+                        }`}
+                      >
+                        {grp.viaCount}V·{grp.pageCount}P
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => {
+                setGroupByNote(false);
+                setSelectedNoteGroupKey('all');
+              }}
+              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-white hover:bg-rose-50 text-slate-700 hover:text-rose-700 border border-slate-300 text-[10.5px] font-bold cursor-pointer shrink-0"
+              title="Tắt chế độ gom theo ghi chú"
+            >
+              <X className="w-3 h-3" />
+              <span>Bỏ gom</span>
+            </button>
+          </div>
+        )}
+
         <div
           ref={scrollContainerRef}
           className={`overflow-x-auto overflow-y-auto ${
@@ -2145,10 +2455,114 @@ export const FanpageSheetTable: React.FC<FanpageSheetTableProps> = ({
                       staffPages.length === 1
                   );
 
+                  const currentNoteKey = groupByNote
+                    ? normalizeNoteGroupKey(
+                        getEffectiveGroupNoteForRecord(record, noteGroupSource, viaAdminNotesMap, viaSharedNotesMap)
+                      )
+                    : '';
+                  const prevVisibleItem = index > 0 ? paginatedItems[index - 1] : null;
+                  const prevNoteKey =
+                    groupByNote && prevVisibleItem && !prevVisibleItem.isCollapsedStaff
+                      ? normalizeNoteGroupKey(
+                          getEffectiveGroupNoteForRecord(
+                            (prevVisibleItem as { isCollapsedStaff: false; record: PageRecord }).record,
+                            noteGroupSource,
+                            viaAdminNotesMap,
+                            viaSharedNotesMap
+                          )
+                        )
+                      : null;
+                  const isFirstOfNoteGroup = groupByNote && (index === 0 || currentNoteKey !== prevNoteKey);
+                  const noteGroupSummary = groupByNote ? noteGroupSummaryMap.get(currentNoteKey) : undefined;
+
                   return (
                     <React.Fragment key={record.id}>
+                      {/* 🗂️ HÀNG TIÊU ĐỀ NHÓM GHI CHÚ KHI BẬT CHẾ ĐỘ GOM GHI CHÚ */}
+                      {isFirstOfNoteGroup && (
+                        <tr
+                          className={`select-none border-y-2 ${
+                            currentNoteKey === EMPTY_NOTE_GROUP_KEY
+                              ? 'bg-slate-100 border-slate-300'
+                              : 'bg-gradient-to-r from-amber-100 via-amber-50 to-yellow-50 border-amber-400'
+                          }`}
+                        >
+                          <td colSpan={16} className="px-3 py-1.5">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div className="flex items-center flex-wrap gap-2 min-w-0">
+                                <span
+                                  className={`w-6 h-6 rounded-lg flex items-center justify-center shrink-0 border shadow-2xs ${
+                                    currentNoteKey === EMPTY_NOTE_GROUP_KEY
+                                      ? 'bg-slate-500 text-white border-slate-600'
+                                      : 'bg-amber-500 text-white border-amber-600'
+                                  }`}
+                                >
+                                  <StickyNote className="w-3.5 h-3.5" />
+                                </span>
+                                <span
+                                  className={`text-[10px] font-black uppercase tracking-wider shrink-0 ${
+                                    currentNoteKey === EMPTY_NOTE_GROUP_KEY ? 'text-slate-600' : 'text-amber-800'
+                                  }`}
+                                >
+                                  {currentNoteKey === EMPTY_NOTE_GROUP_KEY
+                                    ? noteGroupSource === 'admin'
+                                      ? 'CHƯA CÓ GHI CHÚ ADMIN'
+                                      : 'CHƯA CÓ GHI CHÚ VIA'
+                                    : noteGroupSource === 'admin'
+                                    ? 'NHÓM GHI CHÚ ADMIN:'
+                                    : 'NHÓM GHI CHÚ VIA:'}
+                                </span>
+                                {currentNoteKey !== EMPTY_NOTE_GROUP_KEY && (
+                                  <span className="text-xs sm:text-sm font-black text-amber-950 break-words">
+                                    {noteGroupSummary?.label ||
+                                      getEffectiveGroupNoteForRecord(
+                                        record,
+                                        noteGroupSource,
+                                        viaAdminNotesMap,
+                                        viaSharedNotesMap
+                                      )}
+                                  </span>
+                                )}
+                                {noteGroupSummary && (
+                                  <div className="flex items-center gap-1.5 text-[10.5px] font-bold">
+                                    <span
+                                      className={`px-2 py-0.5 rounded-full border tabular-nums ${
+                                        currentNoteKey === EMPTY_NOTE_GROUP_KEY
+                                          ? 'bg-white text-slate-700 border-slate-300'
+                                          : 'bg-white text-amber-950 border-amber-300'
+                                      }`}
+                                    >
+                                      {noteGroupSummary.viaCount} Via · {noteGroupSummary.pageCount} Page
+                                    </span>
+                                    {noteGroupSummary.staffNames.length > 1 && (
+                                      <span className="px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-800 border border-indigo-200">
+                                        {noteGroupSummary.staffNames.length} NV
+                                      </span>
+                                    )}
+                                  </div>
+                                )}
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setSelectedNoteGroupKey(
+                                    selectedNoteGroupKey === currentNoteKey ? 'all' : currentNoteKey
+                                  )
+                                }
+                                className={`px-2 py-0.5 rounded-lg text-[10.5px] font-bold border transition-colors cursor-pointer shrink-0 ${
+                                  selectedNoteGroupKey === currentNoteKey
+                                    ? 'bg-slate-900 text-white border-slate-900'
+                                    : 'bg-white hover:bg-amber-100 text-amber-900 border-amber-300'
+                                }`}
+                              >
+                                {selectedNoteGroupKey === currentNoteKey ? 'Hiện tất cả nhóm' : 'Chỉ xem nhóm này'}
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      )}
+
                       {/* 🌟 HÀNG TIÊU ĐỀ NHÂN VIÊN NẰM NGANG TRÊN CÙNG MỖI NHÓM NV (CHỈ HIỆN KHI XEM NHIỀU NV CÙNG LÚC ĐỂ TRÁNH TRÙNG BANNER TRÊN) */}
-                      {isFirstOfStaff && !hasSingleStaffBanner && (
+                      {!groupByNote && isFirstOfStaff && !hasSingleStaffBanner && (
                         <tr className="bg-gradient-to-r from-emerald-100 via-emerald-50 to-teal-50 border-y-2 border-[#2e7d32] select-none">
                           <td colSpan={16} className="px-3 py-1.5">
                             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -2560,6 +2974,14 @@ export const FanpageSheetTable: React.FC<FanpageSheetTableProps> = ({
                                       Chưa có Via
                                     </span>
                                   )}
+                                  {groupByNote && !hasSingleStaffBanner && record.staffName && (
+                                    <span
+                                      className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-800 border border-emerald-200 truncate max-w-[100px]"
+                                      title={`Nhân viên phụ trách: ${record.staffName}`}
+                                    >
+                                      NV: {record.staffName}
+                                    </span>
+                                  )}
 
                                   <div className="flex items-center space-x-0.5">
                                     {/* Quick toggle: Báo Lỗi / Gỡ Lỗi Via */}
@@ -2758,6 +3180,127 @@ export const FanpageSheetTable: React.FC<FanpageSheetTableProps> = ({
                                         className="w-full text-xs font-medium bg-white hover:bg-white focus:bg-white border border-slate-300 focus:border-emerald-600 rounded px-1.5 py-0.5 text-slate-800 focus:outline-hidden shadow-2xs resize-none"
                                         title="Ghi chú chung này áp dụng cho tất cả các Fanpage dùng chung nick Via này"
                                       />
+
+                                      {/* Ô GHI CHÚ CHUNG CỦA ADMIN CHO TOÀN BỘ PAGE THUỘC CÙNG 1 VIA */}
+                                      {(() => {
+                                        const viaKey = normalizeViaAdminNoteKey(record.viaUid);
+                                        if (!viaKey) return null;
+                                        const committedAdminNote =
+                                          viaAdminNotesMap.get(viaKey) ??
+                                          sanitizeViaAdminNote(record.viaAdminNote);
+                                        const draftValue =
+                                          viaAdminNoteDrafts[viaKey] !== undefined
+                                            ? viaAdminNoteDrafts[viaKey]
+                                            : committedAdminNote;
+                                        const isDirty =
+                                          viaAdminNoteDrafts[viaKey] !== undefined &&
+                                          sanitizeViaAdminNote(viaAdminNoteDrafts[viaKey]) !== committedAdminNote;
+                                        const isSaving = savingViaAdminKey === viaKey;
+                                        const isSaved = savedViaAdminKey === viaKey;
+                                        const pageCountForVia = viaSpan.totalInGroup;
+
+                                        return (
+                                          <div className="mt-1 rounded-lg border border-amber-300 bg-amber-50/95 p-1.5 space-y-1 shadow-2xs font-sans">
+                                            <div className="flex items-center justify-between gap-1 text-[9.5px] font-black text-amber-900">
+                                              <span className="inline-flex items-center gap-1 min-w-0 truncate">
+                                                <StickyNote className="w-3 h-3 text-amber-600 shrink-0" />
+                                                <span className="truncate">
+                                                  {isAdmin ? 'Ghi chú chung Admin:' : 'Admin ghi chú:'}
+                                                </span>
+                                              </span>
+                                              <span className="text-[8.5px] font-bold px-1 py-0.2 rounded bg-amber-100 text-amber-900 border border-amber-300 shrink-0">
+                                                {isGroupedVia ? `chung ${pageCountForVia} page` : '1 page'}
+                                              </span>
+                                            </div>
+
+                                            {isAdmin ? (
+                                              <>
+                                                <textarea
+                                                  rows={2}
+                                                  maxLength={MAX_VIA_ADMIN_NOTE_LENGTH}
+                                                  value={draftValue}
+                                                  onChange={(e) => {
+                                                    const val = e.target.value;
+                                                    setViaAdminNoteDrafts((prev) => ({
+                                                      ...prev,
+                                                      [viaKey]: val,
+                                                    }));
+                                                  }}
+                                                  onBlur={() => {
+                                                    void commitViaAdminNote(record.viaUid, record.id);
+                                                  }}
+                                                  onKeyDown={(e) => {
+                                                    if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+                                                      e.preventDefault();
+                                                      void commitViaAdminNote(record.viaUid, record.id);
+                                                    } else if (e.key === 'Escape') {
+                                                      setViaAdminNoteDrafts((prev) => {
+                                                        const next = { ...prev };
+                                                        delete next[viaKey];
+                                                        return next;
+                                                      });
+                                                      e.currentTarget.blur();
+                                                    }
+                                                  }}
+                                                  placeholder={`Admin ghi chú chung cho ${pageCountForVia} page của via này...`}
+                                                  className="w-full text-[11px] font-semibold bg-white border border-amber-300 focus:border-amber-600 rounded px-1.5 py-1 text-amber-950 placeholder:text-amber-700/50 focus:outline-hidden resize-y leading-snug"
+                                                  title="Chỉ Admin được sửa. Ghi chú này tự đồng bộ cho mọi page thuộc cùng UID Via (Ctrl+Enter hoặc rời ô để lưu)."
+                                                />
+                                                <div className="flex items-center justify-between gap-1 text-[9px] font-bold">
+                                                  <span className="text-amber-800/80">
+                                                    {isSaving
+                                                      ? 'Đang lưu...'
+                                                      : isSaved
+                                                      ? '✓ Đã lưu'
+                                                      : isDirty
+                                                      ? 'Chưa lưu'
+                                                      : 'Chỉ Admin sửa'}
+                                                  </span>
+                                                  <div className="flex items-center gap-1">
+                                                    {isDirty && (
+                                                      <button
+                                                        type="button"
+                                                        onMouseDown={(e) => e.preventDefault()}
+                                                        onClick={() => {
+                                                          void commitViaAdminNote(record.viaUid, record.id);
+                                                        }}
+                                                        className="px-1.5 py-0.5 rounded bg-amber-600 hover:bg-amber-700 text-white text-[9px] font-extrabold cursor-pointer"
+                                                      >
+                                                        Lưu
+                                                      </button>
+                                                    )}
+                                                    {(committedAdminNote || draftValue) && (
+                                                      <button
+                                                        type="button"
+                                                        onMouseDown={(e) => e.preventDefault()}
+                                                        onClick={() => {
+                                                          setViaAdminNoteDrafts((prev) => ({
+                                                            ...prev,
+                                                            [viaKey]: '',
+                                                          }));
+                                                          void commitViaAdminNote(record.viaUid, record.id, '');
+                                                        }}
+                                                        className="px-1 py-0.5 rounded text-rose-700 hover:bg-rose-100 text-[9px] font-bold cursor-pointer"
+                                                        title="Xóa ghi chú Admin của via này"
+                                                      >
+                                                        Xóa
+                                                      </button>
+                                                    )}
+                                                  </div>
+                                                </div>
+                                              </>
+                                            ) : committedAdminNote ? (
+                                              <div className="text-[11px] font-semibold text-amber-950 whitespace-pre-wrap break-words leading-snug bg-amber-100/60 border border-amber-200/80 rounded px-1.5 py-1">
+                                                {committedAdminNote}
+                                              </div>
+                                            ) : (
+                                              <div className="text-[10px] italic text-amber-700/70 px-1">
+                                                Chưa có ghi chú từ Admin
+                                              </div>
+                                            )}
+                                          </div>
+                                        );
+                                      })()}
                                     </div>
                                   );
                                 })()}
