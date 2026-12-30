@@ -67,7 +67,10 @@ service cloud.firestore {
              (!('viaTransferStatus' in data) || (data.viaTransferStatus is string && data.viaTransferStatus.size() <= 50)) &&
              (!('viaTransferNote' in data) || (data.viaTransferNote is string && data.viaTransferNote.size() <= 500)) &&
              (!('viaTransferColor' in data) || (data.viaTransferColor is string && data.viaTransferColor.size() <= 50)) &&
-             (!('viaTransferUpdatedAt' in data) || (data.viaTransferUpdatedAt is string && data.viaTransferUpdatedAt.size() <= 50));
+             (!('viaTransferUpdatedAt' in data) || (data.viaTransferUpdatedAt is string && data.viaTransferUpdatedAt.size() <= 50)) &&
+             (!('pageNoteStatus' in data) || (data.pageNoteStatus is string && data.pageNoteStatus in ['none', 'posted', 'not_posted', 'story_error', 'story_posted'])) &&
+             (!('pageNoteText' in data) || (data.pageNoteText is string && data.pageNoteText.size() <= 500)) &&
+             (!('pageNoteUpdatedAt' in data) || (data.pageNoteUpdatedAt is string && data.pageNoteUpdatedAt.size() <= 50));
     }
 
     function isValidViaItem(data) {

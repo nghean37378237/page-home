@@ -26,6 +26,11 @@ import {
   areStaffNamesEquivalent,
 } from '../types';
 import { getCleanBmName } from '../utils/helpers';
+import {
+  PAGE_NOTE_PRESETS,
+  PAGE_NOTE_STATUS_ORDER,
+  countPageNoteStatuses,
+} from '../utils/pageNoteHelper';
 import { downloadFanpageExcelTemplate, exportFanpageToXLSX } from '../utils/excelTemplates';
 
 interface SheetFilterBarProps {
@@ -229,6 +234,10 @@ export const SheetFilterBar: React.FC<SheetFilterBarProps> = ({
     ).length;
   }, [staffScopedRecords]);
 
+  const pageNoteCounts = useMemo(() => {
+    return countPageNoteStatuses(staffScopedRecords);
+  }, [staffScopedRecords]);
+
   const bmOptions = useMemo(() => {
     const map = new Map<string, number>();
     staffScopedRecords.forEach((r) => {
@@ -257,6 +266,7 @@ export const SheetFilterBar: React.FC<SheetFilterBarProps> = ({
       postingMethod: '',
       completionFilter: 'all',
       viaTransferFilter: 'all',
+      pageNoteFilter: 'all',
     });
   };
 
@@ -273,6 +283,7 @@ export const SheetFilterBar: React.FC<SheetFilterBarProps> = ({
     Boolean(filter.likeCountStatus) ||
     Boolean(filter.postingMethod) ||
     (Boolean(filter.viaTransferFilter) && filter.viaTransferFilter !== 'all') ||
+    (Boolean(filter.pageNoteFilter) && filter.pageNoteFilter !== 'all') ||
     filter.completionFilter !== 'all';
 
   const isMultiLineSearch = filter.search.includes('\n');
@@ -680,26 +691,26 @@ export const SheetFilterBar: React.FC<SheetFilterBarProps> = ({
           <option value="Bỏ Đếm Like" className="bg-white text-rose-600 font-bold">Bỏ Đếm Like</option>
         </select>
 
-        {/* Lọc Tiến độ đổi Via */}
+        {/* Lọc Ghi chú Page */}
         <select
-          aria-label="Lọc tiến độ đổi Via"
-          value={filter.viaTransferFilter || 'all'}
-          onChange={(e) => onChangeFilter({ ...filter, viaTransferFilter: e.target.value })}
+          aria-label="Lọc ghi chú Page"
+          value={filter.pageNoteFilter || 'all'}
+          onChange={(e) => onChangeFilter({ ...filter, pageNoteFilter: e.target.value })}
           className={`h-7 px-2 rounded-lg border text-[11px] font-medium transition-colors cursor-pointer ${
-            filter.viaTransferFilter && filter.viaTransferFilter !== 'all'
-              ? 'bg-amber-50 text-amber-950 border-amber-400 font-bold'
+            filter.pageNoteFilter && filter.pageNoteFilter !== 'all'
+              ? 'bg-blue-50 text-blue-950 border-blue-400 font-bold'
               : 'bg-white text-slate-700 border-slate-200 hover:border-slate-300'
           }`}
-          title="Lọc theo ghi chú & tiến độ đổi Via của Admin"
+          title="Lọc theo cột GHI CHÚ PAGE"
         >
-          <option value="all">Tiến độ Đổi Via ({staffScopedRecords.length})</option>
-          <option value="adding">Đang add Via ({addingViaCount})</option>
-          <option value="completed">Đã đổi xong ({completedViaCount})</option>
-          <option value="pending">Cần đổi Via ({pendingTransferCount})</option>
-          <option value="invited">Đã gửi lời mời</option>
-          <option value="waiting">Chờ duyệt quyền</option>
-          <option value="failed">Lỗi add</option>
-          <option value="has_note">Có ghi chú đổi ({hasTransferNoteCount})</option>
+          <option value="all">Ghi chú Page ({staffScopedRecords.length})</option>
+          {PAGE_NOTE_STATUS_ORDER.map((statusKey) => (
+            <option key={statusKey} value={statusKey}>
+              {PAGE_NOTE_PRESETS[statusKey].label} ({pageNoteCounts[statusKey]})
+            </option>
+          ))}
+          <option value="has_note">Có ghi chú ({pageNoteCounts.hasNote})</option>
+          <option value="empty">Chưa ghi chú ({pageNoteCounts.none})</option>
         </select>
 
         {/* Tiến độ: Segmented control */}
@@ -895,53 +906,39 @@ export const SheetFilterBar: React.FC<SheetFilterBarProps> = ({
 
         <span className="hidden sm:inline-block h-4 w-px bg-slate-200" aria-hidden="true" />
 
-        {/* Nhóm 3: Tiến độ Đổi Via */}
+        {/* Nhóm 3: Lọc nhanh GHI CHÚ PAGE */}
         <div className="flex items-center flex-wrap gap-1">
-          <span className="text-[10px] font-bold text-slate-400 mr-0.5 select-none">Đổi Via:</span>
+          <span className="text-[10px] font-bold text-slate-400 mr-0.5 select-none">Ghi chú Page:</span>
 
-          <button
-            type="button"
-            id="status-stat-adding-via"
-            onClick={() =>
-              onChangeFilter({
-                ...filter,
-                viaTransferFilter: filter.viaTransferFilter === 'adding' ? 'all' : 'adding',
-              })
-            }
-            className={`inline-flex items-center gap-1.5 h-6 px-2 rounded-md text-[11px] font-semibold transition-colors cursor-pointer border whitespace-nowrap tabular-nums ${
-              filter.viaTransferFilter === 'adding'
-                ? 'bg-amber-600 text-white border-amber-700'
-                : addingViaCount > 0
-                ? 'bg-amber-50 text-amber-900 border-amber-200 hover:bg-amber-100'
-                : 'bg-white text-slate-500 border-slate-200 hover:bg-slate-100'
-            }`}
-            title="Lọc các Page đang trong quá trình add sang Via mới"
-          >
-            <span>Đang Add</span>
-            <span className="font-extrabold">{addingViaCount}</span>
-          </button>
-
-          <button
-            type="button"
-            id="status-stat-completed-via"
-            onClick={() =>
-              onChangeFilter({
-                ...filter,
-                viaTransferFilter: filter.viaTransferFilter === 'completed' ? 'all' : 'completed',
-              })
-            }
-            className={`inline-flex items-center gap-1.5 h-6 px-2 rounded-md text-[11px] font-semibold transition-colors cursor-pointer border whitespace-nowrap tabular-nums ${
-              filter.viaTransferFilter === 'completed'
-                ? 'bg-emerald-600 text-white border-emerald-700'
-                : completedViaCount > 0
-                ? 'bg-emerald-50/80 text-emerald-800 border-emerald-200 hover:bg-emerald-100'
-                : 'bg-white text-slate-500 border-slate-200 hover:bg-slate-100'
-            }`}
-            title="Lọc các Page đã đổi Via thành công"
-          >
-            <span>Đã Đổi</span>
-            <span className="font-extrabold">{completedViaCount}</span>
-          </button>
+          {PAGE_NOTE_STATUS_ORDER.map((statusKey) => {
+            const preset = PAGE_NOTE_PRESETS[statusKey];
+            const count = pageNoteCounts[statusKey];
+            const isActive = filter.pageNoteFilter === statusKey;
+            return (
+              <button
+                key={statusKey}
+                type="button"
+                id={`status-stat-page-note-${statusKey}`}
+                onClick={() =>
+                  onChangeFilter({
+                    ...filter,
+                    pageNoteFilter: isActive ? 'all' : statusKey,
+                  })
+                }
+                className={`inline-flex items-center gap-1.5 h-6 px-2 rounded-md text-[11px] font-semibold transition-colors cursor-pointer border whitespace-nowrap tabular-nums ${
+                  isActive
+                    ? preset.chipActiveClass
+                    : count > 0
+                    ? preset.chipIdleClass
+                    : 'bg-white text-slate-500 border-slate-200 hover:bg-slate-100'
+                }`}
+                title={`Lọc các Page có ghi chú: ${preset.label}`}
+              >
+                <span>{preset.shortLabel}</span>
+                <span className="font-extrabold">{count}</span>
+              </button>
+            );
+          })}
         </div>
       </div>
     </div>

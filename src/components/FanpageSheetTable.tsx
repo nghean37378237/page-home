@@ -63,6 +63,16 @@ import {
   areStaffNamesEquivalent,
 } from '../types';
 import {
+  PAGE_NOTE_PRESETS,
+  PAGE_NOTE_STATUS_ORDER,
+  PageNoteStatus,
+  buildPageNoteTooltip,
+  formatPageNoteTimestamp,
+  getPageNotePreset,
+  hasAnyPageNote,
+  normalizePageNoteStatus,
+} from '../utils/pageNoteHelper';
+import {
   PAGE_STATUS_OPTIONS,
   BLOCK_STATUS_OPTIONS,
   LIKE_COUNT_OPTIONS,
@@ -2494,8 +2504,8 @@ export const FanpageSheetTable: React.FC<FanpageSheetTableProps> = ({
                 <th className="w-28 min-w-[104px] max-w-[122px] px-1 py-0.5 border-r border-emerald-800/80 text-center bg-[#7f1d1d]" title="Ghi chú tình trạng Via (VHH, 282, 956, Hạn Chế) - Tự động đồng bộ sang Quản Trị Full Via">
                   <span className="font-extrabold tracking-tight text-[9.5px]">GHI CHÚ VIA</span>
                 </th>
-                <th className="w-28 min-w-[100px] max-w-[118px] px-1 py-0.5 border-r border-emerald-800/80 text-center bg-[#1d5212]" title="Ghi chú & trạng thái đổi Via (VD: Đang add, Đã xong)">
-                  <span className="font-extrabold tracking-tight text-[9.5px]">ĐỔI VIA</span>
+                <th className="w-32 min-w-[114px] max-w-[132px] px-1 py-0.5 border-r border-emerald-800/80 text-center bg-[#1d5212]" title="Ghi chú tình trạng đăng bài & Story của Page (Lên bài, Không lên bài, Lỗi không lên story, Lên Story)">
+                  <span className="font-extrabold tracking-tight text-[9.5px]">GHI CHÚ PAGE</span>
                 </th>
                 <th className="w-20 min-w-[70px] max-w-[85px] px-0.5 py-0.5 text-center text-[10px] bg-[#38761d] border-l border-emerald-800/80">
                   Thao Tác
@@ -4082,119 +4092,87 @@ export const FanpageSheetTable: React.FC<FanpageSheetTableProps> = ({
                         })()}
                       </td>
 
-                      {/* Col P: GHI CHÚ ĐỔI VIA (Nhỏ gọn, khoa học) */}
-                      <td
-                        className={`w-28 min-w-[100px] max-w-[118px] px-1 py-0.5 border-r border-slate-300 transition-all align-middle ${getViaTransferCellStyle(
-                          record.viaTransferStatus,
-                          record.viaTransferColor
-                        )}`}
-                      >
-                        <div className="flex flex-col space-y-0.5 w-full">
-                          {/* Hàng 1: Trạng thái đổi via nhỏ gọn */}
-                          <select
-                            value={record.viaTransferStatus || 'none'}
-                            onChange={(e) => {
-                              const newStatus = e.target.value as ViaTransferStatus;
-                              const now = new Date();
-                              const timeStr = `${now.getDate()}/${now.getMonth() + 1} ${String(
-                                now.getHours()
-                              ).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
-                              const defaultColors: Record<ViaTransferStatus, ViaTransferColor> = {
-                                none: 'gray',
-                                adding: 'yellow',
-                                completed: 'green',
-                                pending: 'red',
-                                invited: 'blue',
-                                waiting: 'purple',
-                                failed: 'red',
-                                via_deleted: 'gray',
-                              };
-                              onUpdateRecord(record.id, {
-                                viaTransferStatus: newStatus,
-                                viaTransferColor: defaultColors[newStatus] || 'gray',
-                                viaTransferUpdatedAt: timeStr,
-                              });
-                            }}
-                            className={`w-full appearance-none px-1 py-0.5 rounded text-[9.5px] font-bold border focus:outline-hidden cursor-pointer transition-colors shadow-2xs text-center truncate ${
-                              record.viaTransferStatus === 'adding'
-                                ? 'bg-amber-400 text-amber-950 border-amber-500 font-black'
-                                : record.viaTransferStatus === 'completed'
-                                ? 'bg-emerald-600 text-white border-emerald-700 font-black'
-                                : record.viaTransferStatus === 'pending'
-                                ? 'bg-rose-600 text-white border-rose-700 font-black'
-                                : record.viaTransferStatus === 'invited'
-                                ? 'bg-sky-500 text-white border-sky-600'
-                                : record.viaTransferStatus === 'waiting'
-                                ? 'bg-purple-600 text-white border-purple-700'
-                                : record.viaTransferStatus === 'failed'
-                                ? 'bg-red-700 text-white border-red-800'
-                                : 'bg-white text-slate-600 border-slate-300'
-                            }`}
-                            title={
-                              record.viaTransferUpdatedAt
-                                ? `Cập nhật: ${record.viaTransferUpdatedAt}`
-                                : 'Chọn trạng thái đổi Via'
-                            }
+                      {/* Col O: GHI CHÚ PAGE (Lên bài / Không lên bài / Lỗi không lên story / Lên Story) */}
+                      {(() => {
+                        const pageNoteStatus = normalizePageNoteStatus(record.pageNoteStatus);
+                        const pageNotePreset = getPageNotePreset(pageNoteStatus);
+                        const noteTooltip = buildPageNoteTooltip({
+                          pageNoteStatus,
+                          pageNoteText: record.pageNoteText,
+                          pageNoteUpdatedAt: record.pageNoteUpdatedAt,
+                          legacyViaTransferNote: record.viaTransferNote,
+                        });
+                        const showClear = hasAnyPageNote(record);
+                        return (
+                          <td
+                            className={`w-32 min-w-[114px] max-w-[132px] px-1 py-0.5 border-r border-slate-300 transition-colors align-middle ${pageNotePreset.cellBgClass}`}
                           >
-                            <option value="none">— Bình thường —</option>
-                            <option value="adding">🟡 Đang add</option>
-                            <option value="completed">🟢 Đã xong</option>
-                            <option value="pending">🔴 Cần đổi</option>
-                            <option value="invited">🔵 Đã mời</option>
-                            <option value="waiting">🟣 Chờ duyệt</option>
-                            <option value="failed">⚠️ Lỗi add</option>
-                          </select>
-
-                          {/* Hàng 2: Ô ghi chú ngắn gọn */}
-                          <div className="flex items-center space-x-0.5">
-                            <input
-                              type="text"
-                              value={record.viaTransferNote || ''}
-                              onChange={(e) => {
-                                const now = new Date();
-                                const timeStr = `${now.getDate()}/${now.getMonth() + 1} ${String(
-                                  now.getHours()
-                                ).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
-                                onUpdateRecord(record.id, {
-                                  viaTransferNote: e.target.value,
-                                  viaTransferUpdatedAt: timeStr,
-                                  ...(!record.viaTransferStatus || record.viaTransferStatus === 'none'
-                                    ? { viaTransferStatus: 'adding', viaTransferColor: 'yellow' }
-                                    : {}),
-                                });
-                              }}
-                              placeholder="Ghi chú..."
-                              className="w-full px-1 py-0.2 text-[9.5px] font-medium bg-white/90 focus:bg-white border border-slate-300 focus:border-emerald-600 rounded text-slate-800 placeholder-slate-400 focus:outline-hidden"
-                              title={
-                                record.viaTransferNote
-                                  ? `Ghi chú: ${record.viaTransferNote}${
-                                      record.viaTransferUpdatedAt ? ` (${record.viaTransferUpdatedAt})` : ''
-                                    }`
-                                  : 'Nhập ghi chú đổi Via'
-                              }
-                            />
-                            {(record.viaTransferNote ||
-                              (record.viaTransferStatus && record.viaTransferStatus !== 'none') ||
-                              record.viaTransferColor) && (
-                              <button
-                                type="button"
-                                onClick={() =>
+                            <div className="flex flex-col space-y-0.5 w-full">
+                              <select
+                                aria-label="Ghi chú trạng thái Page"
+                                value={pageNoteStatus}
+                                onChange={(e) => {
+                                  const nextStatus = e.target.value as PageNoteStatus;
                                   onUpdateRecord(record.id, {
-                                    viaTransferNote: '',
-                                    viaTransferStatus: 'none',
-                                    viaTransferColor: undefined,
-                                    viaTransferUpdatedAt: undefined,
-                                  })
-                                }
-                                className="p-0.5 text-slate-400 hover:text-rose-600 rounded shrink-0 cursor-pointer"
-                                title="Xóa ghi chú & đặt lại"
+                                    pageNoteStatus: nextStatus,
+                                    pageNoteUpdatedAt:
+                                      nextStatus === 'none' && !record.pageNoteText?.trim()
+                                        ? undefined
+                                        : formatPageNoteTimestamp(),
+                                  });
+                                }}
+                                className={`w-full appearance-none px-1 py-0.5 rounded text-[9.5px] font-bold border focus:outline-hidden focus:ring-1 focus:ring-slate-400 cursor-pointer transition-colors shadow-2xs text-center truncate ${pageNotePreset.selectClass}`}
+                                title={noteTooltip}
                               >
-                                <X className="w-2.5 h-2.5" />
-                              </button>
-                            )}
-                          </div>
-                        </div>
-                      </td>
+                                <option value="none" className="bg-white text-slate-600 font-semibold">
+                                  {PAGE_NOTE_PRESETS.none.label}
+                                </option>
+                                {PAGE_NOTE_STATUS_ORDER.map((statusKey) => (
+                                  <option
+                                    key={statusKey}
+                                    value={statusKey}
+                                    className="bg-white text-slate-900 font-semibold"
+                                  >
+                                    {PAGE_NOTE_PRESETS[statusKey].label}
+                                  </option>
+                                ))}
+                              </select>
+
+                              <div className="flex items-center space-x-0.5">
+                                <input
+                                  type="text"
+                                  value={record.pageNoteText || ''}
+                                  onChange={(e) => {
+                                    onUpdateRecord(record.id, {
+                                      pageNoteText: e.target.value,
+                                      pageNoteUpdatedAt: formatPageNoteTimestamp(),
+                                    });
+                                  }}
+                                  placeholder="Ghi chú..."
+                                  className="w-full px-1 py-0.2 text-[9.5px] font-medium bg-white/95 focus:bg-white border border-slate-300 focus:border-emerald-600 rounded text-slate-800 placeholder-slate-400 focus:outline-hidden"
+                                  title={noteTooltip}
+                                />
+                                {showClear && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      onUpdateRecord(record.id, {
+                                        pageNoteStatus: 'none',
+                                        pageNoteText: '',
+                                        pageNoteUpdatedAt: undefined,
+                                      })
+                                    }
+                                    className="p-0.5 text-slate-400 hover:text-rose-600 rounded shrink-0 cursor-pointer"
+                                    title="Xóa ghi chú Page"
+                                  >
+                                    <X className="w-2.5 h-2.5" />
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                          </td>
+                        );
+                      })()}
 
                       {/* Actions */}
                       <td className="px-1 py-1 text-center whitespace-nowrap bg-white/50">

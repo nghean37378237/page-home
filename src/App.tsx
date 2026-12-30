@@ -19,6 +19,7 @@ import {
   areStaffNamesEquivalent,
   isSameStaffIdentity,
 } from './types';
+import { matchesPageNoteFilter } from './utils/pageNoteHelper';
 import {
   testFirestoreConnection,
   checkAndApplyCloudDbBridge,
@@ -466,6 +467,7 @@ export default function App() {
     postingMethod: '',
     completionFilter: 'all',
     viaTransferFilter: 'all',
+    pageNoteFilter: 'all',
     bmFilter: '',
   });
 
@@ -1401,6 +1403,7 @@ export default function App() {
           const rNote = getCleanBmName(r.bmNote).toLowerCase();
           const rTransfer = (r.viaTransferNote || '').toLowerCase();
           const rViaAdminNote = (r.viaAdminNote || '').toLowerCase();
+          const rPageNoteText = (r.pageNoteText || '').toLowerCase();
 
           const matchedAny = searchTokens.some(({ fullLine, uidToken }) => {
             if (uidToken && rVia.includes(uidToken)) return true;
@@ -1411,7 +1414,8 @@ export default function App() {
               rStaff.includes(fullLine) ||
               rNote.includes(fullLine) ||
               rTransfer.includes(fullLine) ||
-              rViaAdminNote.includes(fullLine)
+              rViaAdminNote.includes(fullLine) ||
+              rPageNoteText.includes(fullLine)
             );
           });
 
@@ -1511,6 +1515,10 @@ export default function App() {
         } else {
           if (r.viaTransferStatus !== filter.viaTransferFilter) return false;
         }
+      }
+
+      if (filter.pageNoteFilter && filter.pageNoteFilter !== 'all') {
+        if (!matchesPageNoteFilter(r, filter.pageNoteFilter)) return false;
       }
 
       return true;

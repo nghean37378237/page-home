@@ -189,6 +189,11 @@ export interface PageRecord {
   viaTransferColor?: ViaTransferColor | string; // Màu sắc ghi chú nổi bật (yellow, green, blue, purple, red, orange, gray)
   viaTransferUpdatedAt?: string; // Thời gian cập nhật ghi chú đổi via
 
+  // Cột O: GHI CHÚ PAGE (Lên bài / Không lên bài / Lỗi không lên story / Lên Story)
+  pageNoteStatus?: 'none' | 'posted' | 'not_posted' | 'story_error' | 'story_posted';
+  pageNoteText?: string;
+  pageNoteUpdatedAt?: string;
+
   // Đánh dấu đỏ báo cho nhân viên biết vừa có Via & Page mới được chuyển giao sang
   isNewlyTransferred?: boolean;
   newlyTransferredAt?: string;
@@ -208,6 +213,7 @@ export interface SheetFilter {
   postingMethod: string;
   completionFilter: 'all' | 'completed' | 'in_progress';
   viaTransferFilter?: string; // Lọc theo tiến độ đổi via ('all' | 'adding' | 'completed' | 'pending' | 'invited' | 'has_note')
+  pageNoteFilter?: string; // Lọc theo GHI CHÚ PAGE ('all' | 'posted' | 'not_posted' | 'story_error' | 'story_posted' | 'has_note' | 'empty')
 }
 
 export type UserRole = 'admin' | 'staff';

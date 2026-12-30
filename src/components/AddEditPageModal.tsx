@@ -29,6 +29,13 @@ import {
   FullViaItem,
 } from '../types';
 import {
+  PAGE_NOTE_PRESETS,
+  PAGE_NOTE_STATUS_ORDER,
+  PageNoteStatus,
+  formatPageNoteTimestamp,
+  normalizePageNoteStatus,
+} from '../utils/pageNoteHelper';
+import {
   PAGE_STATUS_OPTIONS,
   BLOCK_STATUS_OPTIONS,
   LIKE_COUNT_OPTIONS,
@@ -83,6 +90,8 @@ export const AddEditPageModal: React.FC<AddEditPageModalProps> = ({
   const [viaTransferStatus, setViaTransferStatus] = useState<ViaTransferStatus>('none');
   const [viaTransferNote, setViaTransferNote] = useState('');
   const [viaTransferColor, setViaTransferColor] = useState<ViaTransferColor | string>('gray');
+  const [pageNoteStatus, setPageNoteStatus] = useState<PageNoteStatus>('none');
+  const [pageNoteText, setPageNoteText] = useState('');
   const [targetPosts, setTargetPosts] = useState<number>(3);
   const [actualPosts, setActualPosts] = useState<number>(0);
   const [isCompleted, setIsCompleted] = useState<boolean>(false);
@@ -273,6 +282,8 @@ export const AddEditPageModal: React.FC<AddEditPageModalProps> = ({
       setViaTransferStatus(initialRecord.viaTransferStatus || 'none');
       setViaTransferNote(initialRecord.viaTransferNote || '');
       setViaTransferColor(initialRecord.viaTransferColor || 'gray');
+      setPageNoteStatus(normalizePageNoteStatus(initialRecord.pageNoteStatus));
+      setPageNoteText(initialRecord.pageNoteText || '');
       setTargetPosts(initialRecord.targetPosts ?? 3);
       setActualPosts(initialRecord.actualPosts ?? 0);
       setIsCompleted(
@@ -309,6 +320,8 @@ export const AddEditPageModal: React.FC<AddEditPageModalProps> = ({
         (r) => r.viaUid.trim().toLowerCase() === presetViaData.viaUid.trim().toLowerCase() && r.bmNote?.trim()
       );
       setBmNote(getCleanBmName(existingViaBm?.bmNote));
+      setPageNoteStatus('none');
+      setPageNoteText('');
       setTargetPosts(3);
       setActualPosts(0);
       setIsCompleted(false);
@@ -341,6 +354,8 @@ export const AddEditPageModal: React.FC<AddEditPageModalProps> = ({
       setInteraction('TỐT');
       setInteractionDate(todayStr);
       setBmNote('');
+      setPageNoteStatus('none');
+      setPageNoteText('');
       setTargetPosts(3);
       setActualPosts(0);
       setIsCompleted(false);
@@ -504,6 +519,12 @@ export const AddEditPageModal: React.FC<AddEditPageModalProps> = ({
         viaTransferStatus: viaTransferStatus !== 'none' ? viaTransferStatus : undefined,
         viaTransferNote: viaTransferNote.trim() || undefined,
         viaTransferColor: viaTransferColor !== 'gray' ? viaTransferColor : undefined,
+        pageNoteStatus,
+        pageNoteText: pageNoteText.trim(),
+        pageNoteUpdatedAt:
+          pageNoteStatus !== 'none' || pageNoteText.trim()
+            ? formatPageNoteTimestamp()
+            : undefined,
         targetPosts: Number(targetPosts) || 1,
         actualPosts: Number(actualPosts) || 0,
         progressStatus: isCompleted ? 'Đang làm' : 'Không làm',
@@ -547,6 +568,12 @@ export const AddEditPageModal: React.FC<AddEditPageModalProps> = ({
       viaTransferStatus: viaTransferStatus !== 'none' ? viaTransferStatus : undefined,
       viaTransferNote: viaTransferNote.trim() || undefined,
       viaTransferColor: viaTransferColor !== 'gray' ? viaTransferColor : undefined,
+      pageNoteStatus,
+      pageNoteText: pageNoteText.trim(),
+      pageNoteUpdatedAt:
+        pageNoteStatus !== 'none' || pageNoteText.trim()
+          ? formatPageNoteTimestamp()
+          : initialRecord?.pageNoteUpdatedAt,
       targetPosts: Number(targetPosts) || 1,
       actualPosts: Number(actualPosts) || 0,
       progressStatus: isCompleted ? 'Đang làm' : 'Không làm',
@@ -1276,6 +1303,49 @@ export const AddEditPageModal: React.FC<AddEditPageModalProps> = ({
               >
                 <span>🔴 Không làm</span>
               </button>
+            </div>
+          </div>
+
+          {/* Row 5b: GHI CHÚ PAGE (Cột O) */}
+          <div className="bg-emerald-50/50 border border-emerald-200 rounded-lg p-3">
+            <div className="flex items-center justify-between mb-2">
+              <span className="font-bold text-emerald-950 text-xs">
+                GHI CHÚ PAGE (Cột O)
+              </span>
+              <span className="text-[10px] text-emerald-800 font-semibold">
+                Lên bài / Story
+              </span>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">
+                  Trạng thái Page
+                </label>
+                <select
+                  value={pageNoteStatus}
+                  onChange={(e) => setPageNoteStatus(e.target.value as PageNoteStatus)}
+                  className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded-md font-bold text-slate-900 text-xs"
+                >
+                  <option value="none">{PAGE_NOTE_PRESETS.none.label}</option>
+                  {PAGE_NOTE_STATUS_ORDER.map((statusKey) => (
+                    <option key={statusKey} value={statusKey}>
+                      {PAGE_NOTE_PRESETS[statusKey].label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">
+                  Ghi chú ngắn
+                </label>
+                <input
+                  type="text"
+                  placeholder="Ghi chú tình trạng bài đăng / story..."
+                  value={pageNoteText}
+                  onChange={(e) => setPageNoteText(e.target.value)}
+                  className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded-md text-slate-900 text-xs font-medium"
+                />
+              </div>
             </div>
           </div>
 
