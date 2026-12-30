@@ -14,6 +14,7 @@ import {
   groupAndSortRecordsByViaNote,
   NOTE_GROUP_COLOR_COUNT,
   buildNoteGroupThemeIndexMap,
+  collectNoteGroupTransferPayload,
 } from './viaAdminNoteHelper';
 
 function makePage(overrides: Partial<PageRecord>): PageRecord {
@@ -203,3 +204,28 @@ test('buildNoteGroupThemeIndexMap respects custom overrides and avoids collision
   assert.notEqual(cb3, 5);
   assert.notEqual(cb3, 0);
 });
+
+test('collectNoteGroupTransferPayload deduplicates Via UIDs, strips credentials, handles unassigned rows, and skips target staff', () => {
+  const groupRecords = [
+    makePage({ id: 'p1', viaUid: '1001|pass|2fa', staffName: 'MS.LY' }),
+    makePage({ id: 'p2', viaUid: '1001', staffName: 'MS.LY' }),
+    makePage({ id: 'p3', viaUid: '1002', staffName: 'MS.LY' }),
+    makePage({ id: 'p4', viaUid: '1003', staffName: 'MS.HUYEN' }),
+    makePage({ id: 'p5', viaUid: '   ', staffName: 'MS.LY' }),
+  ];
+
+  const payload = collectNoteGroupTransferPayload(groupRecords, '  MS.HUYEN  ');
+  assert.equal(payload.targetStaffName, 'MS.HUYEN');
+  assert.deepEqual(payload.viaUids, ['1001', '1002']);
+  assert.deepEqual(payload.unassignedPageIds, ['p5']);
+  assert.equal(payload.totalViasToMove, 2);
+  assert.equal(payload.totalPagesToMove, 4);
+  assert.equal(payload.alreadyOwnedCount, 1);
+  assert.deepEqual(payload.sourceStaffNames, ['MS.LY']);
+
+  const emptyTarget = collectNoteGroupTransferPayload(groupRecords, '   ');
+  assert.equal(emptyTarget.totalPagesToMove, 0);
+  assert.deepEqual(emptyTarget.viaUids, []);
+  assert.deepEqual(emptyTarget.unassignedPageIds, []);
+});
+

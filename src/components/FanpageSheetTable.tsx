@@ -95,6 +95,7 @@ import {
   buildNoteGroupThemeIndexMap,
   loadNoteGroupColorOverrides,
   saveNoteGroupColorOverrides,
+  collectNoteGroupTransferPayload,
 } from '../utils/viaAdminNoteHelper';
 
 export interface ViaTheme {
@@ -356,6 +357,12 @@ interface FanpageSheetTableProps {
   onTransferPageRecord?: (record: PageRecord) => void;
   onTransferViaPages?: (viaUid: string) => void;
   onQuickTransferViaToStaff?: (viaUid: string, targetStaffName: string) => void;
+  onTransferNoteGroupToStaff?: (params: {
+    noteKey: string;
+    noteLabel: string;
+    groupRecords: PageRecord[];
+    targetStaffName: string;
+  }) => Promise<void> | void;
   availableStaffNames?: string[];
   onFetchPagesForVia?: (viaUid: string, staffName: string) => void;
   onAcknowledgeNewTransfer?: (options?: {
@@ -415,6 +422,7 @@ export const FanpageSheetTable: React.FC<FanpageSheetTableProps> = ({
   onTransferPageRecord,
   onTransferViaPages,
   onQuickTransferViaToStaff,
+  onTransferNoteGroupToStaff,
   availableStaffNames = [],
   onFetchPagesForVia,
   onAcknowledgeNewTransfer,
@@ -451,6 +459,18 @@ export const FanpageSheetTable: React.FC<FanpageSheetTableProps> = ({
   );
   const hasAutoEnabledGroupByNoteRef = useRef<boolean>(false);
   const userToggledGroupByNoteRef = useRef<boolean>(false);
+
+  // Modal chuyển toàn bộ nhóm ghi chú (nhiều Via + Page) sang nhân viên khác (chỉ Admin)
+  const [transferNoteGroupModal, setTransferNoteGroupModal] = useState<{
+    noteKey: string;
+    noteLabel: string;
+    viaCount: number;
+    pageCount: number;
+    staffNames: string[];
+    themeIdx: number;
+  } | null>(null);
+  const [transferNoteGroupTargetStaff, setTransferNoteGroupTargetStaff] = useState<string>('');
+  const [isTransferringNoteGroup, setIsTransferringNoteGroup] = useState<boolean>(false);
 
   const handleSelectNoteGroupColor = (noteKey: string, colorIndex: number) => {
     if (!noteKey || noteKey === EMPTY_NOTE_GROUP_KEY) return;
@@ -728,8 +748,8 @@ export const FanpageSheetTable: React.FC<FanpageSheetTableProps> = ({
     ).length;
   }, [records, selectedStaff, viaAdminNotesMap, viaSharedNotesMap]);
 
-  // Summary of active note groups (for chip bar and group header banners)
-  const noteGroupSummaries = useMemo(() => {
+  // Summary & record map of active note groups (for chip bar, group header banners, and batch transfer)
+  const { noteGroupSummaries, noteGroupRecordsMap } = useMemo(() => {
     const baseRecs = selectedStaff === 'all'
       ? records
       : records.filter((r) => r.staffName.trim().toLowerCase() === selectedStaff.trim().toLowerCase());
@@ -739,7 +759,22 @@ export const FanpageSheetTable: React.FC<FanpageSheetTableProps> = ({
       if (v) viaCountMap.set(v, (viaCountMap.get(v) || 0) + 1);
     });
     const filteredBase = baseRecs.filter((r) => matchesViaTypeFilter(r, viaCountMap));
-    return summarizeViaNoteGroups(filteredBase, noteGroupSource, viaAdminNotesMap, viaSharedNotesMap);
+    const recMap = new Map<string, PageRecord[]>();
+    filteredBase.forEach((r) => {
+      const key = normalizeNoteGroupKey(
+        getEffectiveGroupNoteForRecord(r, noteGroupSource, viaAdminNotesMap, viaSharedNotesMap)
+      );
+      const bucket = recMap.get(key);
+      if (bucket) {
+        bucket.push(r);
+      } else {
+        recMap.set(key, [r]);
+      }
+    });
+    return {
+      noteGroupSummaries: summarizeViaNoteGroups(filteredBase, noteGroupSource, viaAdminNotesMap, viaSharedNotesMap),
+      noteGroupRecordsMap: recMap,
+    };
   }, [records, selectedStaff, filterViaType, existingVias, noteGroupSource, viaAdminNotesMap, viaSharedNotesMap]);
 
   const noteGroupSummaryMap = useMemo(() => {
@@ -747,6 +782,61 @@ export const FanpageSheetTable: React.FC<FanpageSheetTableProps> = ({
     noteGroupSummaries.forEach((s) => map.set(s.key, s));
     return map;
   }, [noteGroupSummaries]);
+
+  const openTransferNoteGroupModal = (noteKey: string) => {
+    if (!isAdmin || !onTransferNoteGroupToStaff || noteKey === EMPTY_NOTE_GROUP_KEY) return;
+    const summary = noteGroupSummaryMap.get(noteKey);
+    const groupRecs = noteGroupRecordsMap.get(noteKey) || [];
+    if (!summary || groupRecs.length === 0) return;
+    const singleSourceLower =
+      summary.staffNames.length === 1 ? summary.staffNames[0].trim().toLowerCase() : '';
+    const candidateStaff = availableStaffNames.filter(
+      (name) => !isAdminWaitingPool(name) && name.trim().toLowerCase() !== singleSourceLower
+    );
+    setTransferNoteGroupTargetStaff(candidateStaff[0] || ADMIN_WAITING_POOL);
+    setTransferNoteGroupModal({
+      noteKey,
+      noteLabel: summary.label,
+      viaCount: summary.viaCount,
+      pageCount: summary.pageCount,
+      staffNames: summary.staffNames,
+      themeIdx: noteGroupThemeIndexMap.get(noteKey) ?? -1,
+    });
+  };
+
+  const handleConfirmTransferNoteGroup = async () => {
+    if (!transferNoteGroupModal || !onTransferNoteGroupToStaff || isTransferringNoteGroup) return;
+    const targetStaff = transferNoteGroupTargetStaff.trim();
+    if (!targetStaff) return;
+    const groupRecs = noteGroupRecordsMap.get(transferNoteGroupModal.noteKey) || [];
+    const payload = collectNoteGroupTransferPayload(groupRecs, targetStaff);
+    if (payload.totalPagesToMove === 0) {
+      setCopyToast(`Nhóm "${transferNoteGroupModal.noteLabel}" đã thuộc ${targetStaff} rồi.`);
+      setTimeout(() => setCopyToast(null), 2800);
+      setTransferNoteGroupModal(null);
+      return;
+    }
+
+    setIsTransferringNoteGroup(true);
+    try {
+      await onTransferNoteGroupToStaff({
+        noteKey: transferNoteGroupModal.noteKey,
+        noteLabel: transferNoteGroupModal.noteLabel,
+        groupRecords: groupRecs,
+        targetStaffName: targetStaff,
+      });
+      setCopyToast(
+        `✅ Đã chuyển nhóm "${transferNoteGroupModal.noteLabel}" (${payload.totalViasToMove > 0 ? `${payload.totalViasToMove} Via · ` : ''}${payload.totalPagesToMove} Page) sang ${targetStaff}`
+      );
+      setTimeout(() => setCopyToast(null), 3500);
+      setTransferNoteGroupModal(null);
+      if (selectedNoteGroupKey === transferNoteGroupModal.noteKey) {
+        setSelectedNoteGroupKey('all');
+      }
+    } finally {
+      setIsTransferringNoteGroup(false);
+    }
+  };
 
   // Unified color index map for Admin note groups across the whole dataset so
   // e.g. all Vias marked "PGAE CB1" share ONE color whether grouped or ungrouped.
@@ -2269,19 +2359,41 @@ export const FanpageSheetTable: React.FC<FanpageSheetTableProps> = ({
               </div>
             </div>
 
-            <button
-              type="button"
-              onClick={() => {
-                userToggledGroupByNoteRef.current = true;
-                setGroupByNote(false);
-                setSelectedNoteGroupKey('all');
-              }}
-              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-white hover:bg-rose-50 text-slate-700 hover:text-rose-700 border border-slate-300 text-[10.5px] font-bold cursor-pointer shrink-0"
-              title="Tắt chế độ gom theo ghi chú"
-            >
-              <X className="w-3 h-3" />
-              <span>Bỏ gom</span>
-            </button>
+            <div className="flex items-center gap-1.5 shrink-0">
+              {isAdmin &&
+                onTransferNoteGroupToStaff &&
+                selectedNoteGroupKey !== 'all' &&
+                selectedNoteGroupKey !== EMPTY_NOTE_GROUP_KEY &&
+                noteGroupSummaryMap.has(selectedNoteGroupKey) && (
+                  <button
+                    type="button"
+                    id="btn-transfer-selected-note-group"
+                    onClick={() => openTransferNoteGroupModal(selectedNoteGroupKey)}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white border border-indigo-700 text-[10.5px] font-extrabold cursor-pointer shrink-0 shadow-2xs transition-colors"
+                    title="Chuyển toàn bộ Via và Page của nhóm ghi chú đang chọn sang nhân viên khác"
+                  >
+                    <ArrowRightLeft className="w-3 h-3" />
+                    <span>
+                      Chuyển nhóm ({noteGroupSummaryMap.get(selectedNoteGroupKey)!.viaCount}V·
+                      {noteGroupSummaryMap.get(selectedNoteGroupKey)!.pageCount}P)
+                    </span>
+                  </button>
+                )}
+
+              <button
+                type="button"
+                onClick={() => {
+                  userToggledGroupByNoteRef.current = true;
+                  setGroupByNote(false);
+                  setSelectedNoteGroupKey('all');
+                }}
+                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-white hover:bg-rose-50 text-slate-700 hover:text-rose-700 border border-slate-300 text-[10.5px] font-bold cursor-pointer shrink-0"
+                title="Tắt chế độ gom theo ghi chú"
+              >
+                <X className="w-3 h-3" />
+                <span>Bỏ gom</span>
+              </button>
+            </div>
           </div>
         )}
 
@@ -2676,6 +2788,18 @@ export const FanpageSheetTable: React.FC<FanpageSheetTableProps> = ({
                                         );
                                       })}
                                     </div>
+                                  )}
+                                  {isAdmin && !isEmptyGroup && onTransferNoteGroupToStaff && (
+                                    <button
+                                      type="button"
+                                      data-transfer-note-group={currentNoteKey}
+                                      onClick={() => openTransferNoteGroupModal(currentNoteKey)}
+                                      className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white border border-indigo-700 text-[10.5px] font-extrabold transition-colors cursor-pointer shrink-0 shadow-2xs"
+                                      title={`Chuyển toàn bộ ${noteGroupSummary?.viaCount || 0} Via và ${noteGroupSummary?.pageCount || 0} Page của nhóm "${noteGroupSummary?.label || currentNoteKey}" sang nhân viên khác`}
+                                    >
+                                      <ArrowRightLeft className="w-3 h-3" />
+                                      <span>Chuyển nhóm</span>
+                                    </button>
                                   )}
                                   <button
                                     type="button"
@@ -4447,6 +4571,143 @@ export const FanpageSheetTable: React.FC<FanpageSheetTableProps> = ({
           </div>
         </div>
       )}
+
+      {/* Modal Chuyển Toàn Bộ Nhóm Ghi Chú (Via + Page) Sang Nhân Viên Khác */}
+      {transferNoteGroupModal && (() => {
+        const modalTheme =
+          transferNoteGroupModal.themeIdx >= 0 ? VIA_THEMES[transferNoteGroupModal.themeIdx] : null;
+        const modalRecs = noteGroupRecordsMap.get(transferNoteGroupModal.noteKey) || [];
+        const previewPayload = collectNoteGroupTransferPayload(modalRecs, transferNoteGroupTargetStaff);
+        const singleSourceLower =
+          transferNoteGroupModal.staffNames.length === 1
+            ? transferNoteGroupModal.staffNames[0].trim().toLowerCase()
+            : '';
+        const staffOptions = availableStaffNames.filter(
+          (name) => !isAdminWaitingPool(name) && name.trim().toLowerCase() !== singleSourceLower
+        );
+
+        return (
+          <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
+            <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 max-w-md w-full overflow-hidden">
+              <div className="px-4 py-3 bg-indigo-700 text-white flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <div className="w-8 h-8 rounded-xl bg-white/15 flex items-center justify-center shrink-0">
+                    <ArrowRightLeft className="w-4 h-4" />
+                  </div>
+                  <div className="min-w-0">
+                    <h3 className="text-sm font-black truncate">Chuyển Nhóm Ghi Chú Sang Nhân Viên Khác</h3>
+                    <p className="text-[11px] text-indigo-100">
+                      Đồng bộ B1 Fanpage · B4 Full Via · B2 Group (nếu trùng UID)
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => !isTransferringNoteGroup && setTransferNoteGroupModal(null)}
+                  className="p-1 rounded-lg hover:bg-white/15 cursor-pointer shrink-0"
+                  aria-label="Đóng"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="p-4 space-y-3.5 text-xs">
+                <div className={`rounded-xl border p-3 space-y-1.5 ${modalTheme ? modalTheme.badgeBg : 'bg-slate-50 border-slate-200 text-slate-900'}`}>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[10px] font-black uppercase tracking-wider opacity-80">
+                      {noteGroupSource === 'admin' ? 'Nhóm ghi chú Admin' : 'Nhóm ghi chú Via'}
+                    </span>
+                    <span className="px-2 py-0.5 rounded-full bg-white/85 text-slate-900 text-[10.5px] font-black tabular-nums border border-current/20">
+                      {transferNoteGroupModal.viaCount} Via · {transferNoteGroupModal.pageCount} Page
+                    </span>
+                  </div>
+                  <div className="text-sm font-black break-words">{transferNoteGroupModal.noteLabel}</div>
+                  <div className="text-[11px] font-semibold opacity-85">
+                    Hiện đang thuộc:{' '}
+                    <strong>
+                      {transferNoteGroupModal.staffNames.length > 0
+                        ? transferNoteGroupModal.staffNames.join(', ')
+                        : 'Chưa gán nhân viên'}
+                    </strong>
+                  </div>
+                </div>
+
+                <div className="space-y-1.5">
+                  <label
+                    htmlFor="select-transfer-note-group-staff"
+                    className="block text-xs font-bold text-slate-800"
+                  >
+                    Chọn nhân viên nhận nhóm:
+                  </label>
+                  <select
+                    id="select-transfer-note-group-staff"
+                    value={transferNoteGroupTargetStaff}
+                    onChange={(e) => setTransferNoteGroupTargetStaff(e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white text-xs font-bold text-slate-900 focus:outline-hidden focus:border-indigo-600 focus:ring-2 focus:ring-indigo-100 cursor-pointer"
+                  >
+                    <option value={ADMIN_WAITING_POOL}>📦 Kho Chờ Admin</option>
+                    {staffOptions.map((name) => (
+                      <option key={name} value={name}>
+                        👤 {name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="rounded-xl bg-slate-50 border border-slate-200 p-2.5 text-[11px] text-slate-700 leading-relaxed">
+                  {previewPayload.totalPagesToMove > 0 ? (
+                    <>
+                      Sẽ chuyển{' '}
+                      <strong className="text-indigo-700">
+                        {previewPayload.totalViasToMove > 0
+                          ? `${previewPayload.totalViasToMove} Via + `
+                          : ''}
+                        {previewPayload.totalPagesToMove} Page
+                      </strong>{' '}
+                      sang <strong className="text-emerald-800">{previewPayload.targetStaffName}</strong> và
+                      giữ nguyên ghi chú nhóm <strong>"{transferNoteGroupModal.noteLabel}"</strong>.
+                      {previewPayload.alreadyOwnedCount > 0 && (
+                        <span className="block mt-1 text-slate-500">
+                          (Bỏ qua {previewPayload.alreadyOwnedCount} page đã thuộc {previewPayload.targetStaffName}.)
+                        </span>
+                      )}
+                    </>
+                  ) : (
+                    <span>
+                      Tất cả các page trong nhóm này đã thuộc <strong>{previewPayload.targetStaffName}</strong>.
+                    </span>
+                  )}
+                </div>
+              </div>
+
+              <div className="px-4 py-3 bg-slate-50 border-t border-slate-200 flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  disabled={isTransferringNoteGroup}
+                  onClick={() => setTransferNoteGroupModal(null)}
+                  className="px-3.5 py-2 rounded-xl bg-white hover:bg-slate-100 text-slate-700 border border-slate-300 text-xs font-bold cursor-pointer disabled:opacity-50"
+                >
+                  Hủy
+                </button>
+                <button
+                  type="button"
+                  id="btn-confirm-transfer-note-group"
+                  disabled={isTransferringNoteGroup || previewPayload.totalPagesToMove === 0}
+                  onClick={() => void handleConfirmTransferNoteGroup()}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-extrabold cursor-pointer disabled:opacity-50 shadow-xs"
+                >
+                  <ArrowRightLeft className="w-3.5 h-3.5" />
+                  <span>
+                    {isTransferringNoteGroup
+                      ? 'Đang chuyển...'
+                      : `Xác nhận chuyển (${previewPayload.totalPagesToMove}P)`}
+                  </span>
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 };

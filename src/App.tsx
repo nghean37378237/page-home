@@ -134,7 +134,7 @@ import { MoviesHd4kStoryTab } from './components/MoviesHd4kStoryTab';
 import { getCleanBmName, parseFullVia, parseSupplementalViaInput, buildFullViaString } from './utils/helpers';
 import { sanitizeGroupDisplayOrder, areGroupOrdersEqual } from './utils/groupOrderHelper';
 import { findMatchingAccountForUser, scopeGroupRecordsForUser } from './utils/groupAccessHelper';
-import { applyViaAdminNoteToRecords } from './utils/viaAdminNoteHelper';
+import { applyViaAdminNoteToRecords, collectNoteGroupTransferPayload } from './utils/viaAdminNoteHelper';
 import { FileSpreadsheet, KeyRound, RotateCw, Cloud, Globe, Users, Upload, Plus, Network, UserCheck, X, CheckCircle2, RefreshCw, DollarSign, ChevronLeft, ChevronRight, ChevronDown, Layers, Contact, Image as ImageIcon, BarChart3, PenTool, BookOpen } from 'lucide-react';
 
 // Helper chuẩn hóa UID để so khớp chính xác giữa Quản Lý Page và Quản Lý Full Via
@@ -3108,6 +3108,57 @@ export default function App() {
   };
 
   // Handler for Admin-only "Ghi chú chung Admin cho tất cả các page chung 1 via"
+  const handleTransferNoteGroupToStaff = async (params: {
+    noteKey: string;
+    noteLabel: string;
+    groupRecords: PageRecord[];
+    targetStaffName: string;
+  }) => {
+    if (currentUser.role !== 'admin') return;
+    const payload = collectNoteGroupTransferPayload(params.groupRecords, params.targetStaffName);
+    if (payload.totalPagesToMove === 0) return;
+
+    const now = new Date();
+    const dateStr = `${now.getDate()}/${now.getMonth() + 1}`;
+    const isMovingToWaitingPool = isAdminWaitingPool(payload.targetStaffName);
+    const shouldMarkRedNew = !isMovingToWaitingPool;
+    const noteMsg = `Chuyển nhóm "${params.noteLabel}" (${payload.totalViasToMove > 0 ? `${payload.totalViasToMove} Via + ` : ''}${payload.totalPagesToMove} Page) sang ${payload.targetStaffName} (${dateStr})`;
+
+    if (payload.viaUids.length > 0) {
+      await handleConfirmTransferPageVia({
+        pageIds: params.groupRecords.map((r) => r.id),
+        targetViaUid: payload.viaUids[0],
+        targetStaffName: payload.targetStaffName,
+        appendHistoryNote: true,
+        historyNoteText: noteMsg,
+        transferViaUidsToStaff: payload.viaUids,
+      });
+    }
+
+    if (payload.unassignedPageIds.length > 0) {
+      const unassignedSet = new Set(payload.unassignedPageIds);
+      const updatedUnassigned: PageRecord[] = [];
+      records.forEach((r) => {
+        if (!unassignedSet.has(r.id)) return;
+        updatedUnassigned.push({
+          ...r,
+          staffName: payload.targetStaffName,
+          viaTransferStatus: 'completed',
+          viaTransferColor: shouldMarkRedNew ? 'red' : 'yellow',
+          viaTransferNote: noteMsg,
+          viaTransferUpdatedAt: dateStr,
+          isNewlyTransferred: shouldMarkRedNew,
+          newlyTransferredAt: shouldMarkRedNew ? dateStr : undefined,
+        });
+      });
+      if (updatedUnassigned.length > 0) {
+        const updatedMap = new Map(updatedUnassigned.map((u) => [u.id, u]));
+        setRecords((prev) => prev.map((r) => updatedMap.get(r.id) || r));
+        await batchSaveCloudPageRecords(updatedUnassigned);
+      }
+    }
+  };
+
   const handleUpdateViaAdminNoteForAll = async (viaUid: string, rawNote: string) => {
     if (currentUser.role !== 'admin') return;
     const { updatedRecords, changed } = applyViaAdminNoteToRecords(records, viaUid, rawNote);
@@ -5381,6 +5432,7 @@ export default function App() {
                           transferViaUidsToStaff: [cleanUid],
                         });
                       }}
+                      onTransferNoteGroupToStaff={handleTransferNoteGroupToStaff}
                       onFetchPagesForVia={handleOpenFetchPagesModal}
                       onEditRecord={(record) => {
                         setEditingRecord(record);

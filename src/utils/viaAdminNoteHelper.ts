@@ -421,3 +421,78 @@ export function saveNoteGroupColorOverrides(map: Record<string, number>): void {
     // Ignore storage quota/privacy errors gracefully
   }
 }
+
+export interface NoteGroupTransferPayload {
+  targetStaffName: string;
+  viaUids: string[];
+  unassignedPageIds: string[];
+  totalPagesToMove: number;
+  totalViasToMove: number;
+  alreadyOwnedCount: number;
+  sourceStaffNames: string[];
+}
+
+/**
+ * Collects unique clean Via UIDs and unassigned Page IDs from a note group's records
+ * that need to move to `targetStaffName`. Records already owned by `targetStaffName`
+ * are skipped to avoid no-op cloud writes.
+ */
+export function collectNoteGroupTransferPayload(
+  groupRecords: readonly Pick<PageRecord, 'id' | 'viaUid' | 'staffName'>[],
+  targetStaffName: string
+): NoteGroupTransferPayload {
+  const cleanTarget = String(targetStaffName ?? '').trim();
+  const targetLower = cleanTarget.toLowerCase();
+
+  if (!cleanTarget) {
+    return {
+      targetStaffName: '',
+      viaUids: [],
+      unassignedPageIds: [],
+      totalPagesToMove: 0,
+      totalViasToMove: 0,
+      alreadyOwnedCount: 0,
+      sourceStaffNames: [],
+    };
+  }
+
+  const viaUidByKey = new Map<string, string>();
+  const unassignedPageIds: string[] = [];
+  const sourceStaffSet = new Set<string>();
+  let totalPagesToMove = 0;
+  let alreadyOwnedCount = 0;
+
+  for (const rec of groupRecords) {
+    const staffTrim = String(rec.staffName ?? '').trim();
+    if (staffTrim.toLowerCase() === targetLower) {
+      alreadyOwnedCount += 1;
+      continue;
+    }
+
+    totalPagesToMove += 1;
+    if (staffTrim) {
+      sourceStaffSet.add(staffTrim);
+    }
+
+    const cleanUid = String(rec.viaUid ?? '').split('|')[0].trim();
+    const uidKey = normalizeViaAdminNoteKey(cleanUid);
+    if (uidKey) {
+      if (!viaUidByKey.has(uidKey)) {
+        viaUidByKey.set(uidKey, cleanUid);
+      }
+    } else if (rec.id) {
+      unassignedPageIds.push(rec.id);
+    }
+  }
+
+  return {
+    targetStaffName: cleanTarget,
+    viaUids: Array.from(viaUidByKey.values()),
+    unassignedPageIds,
+    totalPagesToMove,
+    totalViasToMove: viaUidByKey.size,
+    alreadyOwnedCount,
+    sourceStaffNames: Array.from(sourceStaffSet),
+  };
+}
+
