@@ -3167,6 +3167,118 @@ export default function App() {
     }
   };
 
+  const handleAddPagesToNoteGroup = async (
+    newRecordsInput: Omit<PageRecord, 'id'>[],
+    options: {
+      syncFullVia?: string;
+      noteGroupSource: 'admin' | 'shared';
+      groupNoteLabel: string;
+    }
+  ) => {
+    if (currentUser.role !== 'admin' || newRecordsInput.length === 0) return;
+
+    const cleanNote = options.groupNoteLabel.trim();
+    const baseTimestamp = Date.now();
+    const cleanViaUid = (newRecordsInput[0].viaUid || '').split('|')[0].trim();
+    const cleanViaLower = normalizeViaUidKey(cleanViaUid);
+    const targetStaff = (newRecordsInput[0].staffName || ADMIN_WAITING_POOL).trim();
+
+    const matchingVias = cleanViaLower
+      ? viaList.filter(
+          (v) =>
+            normalizeViaUidKey(v.uid) === cleanViaLower ||
+            normalizeViaUidKey(v.rawFullVia) === cleanViaLower
+        )
+      : [];
+
+    const existingSiblings = cleanViaLower
+      ? records.filter((r) => normalizeViaUidKey(r.viaUid) === cleanViaLower)
+      : [];
+
+    const createdRecords: PageRecord[] = newRecordsInput.map((item, idx) => ({
+      ...item,
+      id: `row-${baseTimestamp}-${idx}`,
+      viaUid: cleanViaUid || item.viaUid,
+      staffName: targetStaff,
+      bmNote: getCleanBmName(item.bmNote),
+      ...(options.noteGroupSource === 'admin' && cleanNote
+        ? { viaAdminNote: cleanNote }
+        : {}),
+      ...(options.noteGroupSource === 'shared' && cleanNote
+        ? { viaSharedNote: cleanNote }
+        : {}),
+    }));
+
+    const mergedViaResult = cleanViaLower
+      ? buildMergedViaForStaff(
+          cleanViaUid,
+          targetStaff,
+          matchingVias,
+          [...createdRecords, ...existingSiblings],
+          { rawFullViaHint: options.syncFullVia || createdRecords[0]?.fullVia }
+        )
+      : null;
+
+    const effectiveFullVia = mergedViaResult?.resolvedFullViaStr || options.syncFullVia;
+    const finalCreated = effectiveFullVia
+      ? createdRecords.map((r) => ({ ...r, fullVia: effectiveFullVia }))
+      : createdRecords;
+
+    // Keep sibling pages of the same Via in sync on group note, staffName, and fullVia
+    const updatedSiblings: PageRecord[] = [];
+    existingSiblings.forEach((sib) => {
+      const nextAdminNote =
+        options.noteGroupSource === 'admin' && cleanNote ? cleanNote : sib.viaAdminNote;
+      const nextSharedNote =
+        options.noteGroupSource === 'shared' && cleanNote ? cleanNote : sib.viaSharedNote;
+      const nextFullVia = effectiveFullVia || sib.fullVia;
+      const changed =
+        sib.staffName !== targetStaff ||
+        sib.viaAdminNote !== nextAdminNote ||
+        sib.viaSharedNote !== nextSharedNote ||
+        (effectiveFullVia && sib.fullVia !== effectiveFullVia);
+      if (changed) {
+        updatedSiblings.push({
+          ...sib,
+          staffName: targetStaff,
+          ...(nextAdminNote !== undefined ? { viaAdminNote: nextAdminNote } : {}),
+          ...(nextSharedNote !== undefined ? { viaSharedNote: nextSharedNote } : {}),
+          ...(nextFullVia ? { fullVia: nextFullVia } : {}),
+        });
+      }
+    });
+
+    setRecords((prev) => {
+      const sibMap = new Map(updatedSiblings.map((p) => [p.id, p]));
+      return [...prev.map((r) => sibMap.get(r.id) || r), ...finalCreated];
+    });
+    await batchSaveCloudPageRecords([...finalCreated, ...updatedSiblings]);
+
+    if (mergedViaResult && cleanViaLower) {
+      const { primaryVia, duplicateViaIds } = mergedViaResult;
+      const finalVia: FullViaItem = {
+        ...primaryVia,
+        staffName: targetStaff,
+        ...(options.noteGroupSource === 'shared' && cleanNote ? { sharedNote: cleanNote } : {}),
+        pageUpdateStatus: 'updated',
+        hasAdminAssignedPage: true,
+        pageUpdatedAt: new Date().toLocaleDateString('vi-VN'),
+      };
+      setViaList((prev) => {
+        const kept = prev.filter(
+          (v) =>
+            normalizeViaUidKey(v.uid) !== cleanViaLower &&
+            normalizeViaUidKey(v.rawFullVia) !== cleanViaLower
+        );
+        return [...kept, finalVia];
+      });
+      await setCloudVia(finalVia);
+      if (duplicateViaIds.length > 0) {
+        await batchDeleteCloudVias(duplicateViaIds);
+      }
+    }
+  };
+
   const handleUpdateViaAdminNoteForAll = async (viaUid: string, rawNote: string) => {
     if (currentUser.role !== 'admin') return;
     const { updatedRecords, changed } = applyViaAdminNoteToRecords(records, viaUid, rawNote);
@@ -5441,6 +5553,7 @@ export default function App() {
                         });
                       }}
                       onTransferNoteGroupToStaff={handleTransferNoteGroupToStaff}
+                      onAddPagesToNoteGroup={handleAddPagesToNoteGroup}
                       onFetchPagesForVia={handleOpenFetchPagesModal}
                       onEditRecord={(record) => {
                         setEditingRecord(record);

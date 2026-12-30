@@ -107,6 +107,7 @@ import {
   saveNoteGroupColorOverrides,
   collectNoteGroupTransferPayload,
 } from '../utils/viaAdminNoteHelper';
+import { QuickAddNoteGroupModal } from './QuickAddNoteGroupModal';
 
 export interface ViaTheme {
   name: string;
@@ -373,6 +374,14 @@ interface FanpageSheetTableProps {
     groupRecords: PageRecord[];
     targetStaffName: string;
   }) => Promise<void> | void;
+  onAddPagesToNoteGroup?: (
+    newRecords: Omit<PageRecord, 'id'>[],
+    options: {
+      syncFullVia?: string;
+      noteGroupSource: NoteGroupSource;
+      groupNoteLabel: string;
+    }
+  ) => Promise<void> | void;
   availableStaffNames?: string[];
   onFetchPagesForVia?: (viaUid: string, staffName: string) => void;
   onAcknowledgeNewTransfer?: (options?: {
@@ -433,6 +442,7 @@ export const FanpageSheetTable: React.FC<FanpageSheetTableProps> = ({
   onTransferViaPages,
   onQuickTransferViaToStaff,
   onTransferNoteGroupToStaff,
+  onAddPagesToNoteGroup,
   availableStaffNames = [],
   onFetchPagesForVia,
   onAcknowledgeNewTransfer,
@@ -481,6 +491,16 @@ export const FanpageSheetTable: React.FC<FanpageSheetTableProps> = ({
   } | null>(null);
   const [transferNoteGroupTargetStaff, setTransferNoteGroupTargetStaff] = useState<string>('');
   const [isTransferringNoteGroup, setIsTransferringNoteGroup] = useState<boolean>(false);
+
+  // Modal thêm nhanh Via + nhiều Page trực tiếp ngay trên tiêu đề nhóm ghi chú (chỉ Admin)
+  const [quickAddNoteGroupModal, setQuickAddNoteGroupModal] = useState<{
+    noteKey: string;
+    noteLabel: string;
+    isEmptyGroup: boolean;
+    staffNames: string[];
+    viaUids: string[];
+    themeBadgeClass?: string;
+  } | null>(null);
 
   const handleSelectNoteGroupColor = (noteKey: string, colorIndex: number) => {
     if (!noteKey || noteKey === EMPTY_NOTE_GROUP_KEY) return;
@@ -811,6 +831,38 @@ export const FanpageSheetTable: React.FC<FanpageSheetTableProps> = ({
       pageCount: summary.pageCount,
       staffNames: summary.staffNames,
       themeIdx: noteGroupThemeIndexMap.get(noteKey) ?? -1,
+    });
+  };
+
+  const openQuickAddNoteGroupModal = (noteKey: string) => {
+    if (!isAdmin || !onAddPagesToNoteGroup) return;
+    const isEmptyGroup = noteKey === EMPTY_NOTE_GROUP_KEY;
+    const summary = noteGroupSummaryMap.get(noteKey);
+    const groupRecs = noteGroupRecordsMap.get(noteKey) || [];
+    const viaUids: string[] = [];
+    const seenUids = new Set<string>();
+    groupRecs.forEach((r) => {
+      const uid = (r.viaUid || '').split('|')[0].trim();
+      const key = uid.toLowerCase();
+      if (!uid || seenUids.has(key)) return;
+      seenUids.add(key);
+      viaUids.push(uid);
+    });
+    const noteThemeIdx = isEmptyGroup ? -1 : (noteGroupThemeIndexMap.get(noteKey) ?? -1);
+    const noteTheme = noteThemeIdx >= 0 ? VIA_THEMES[noteThemeIdx] : null;
+    const fallbackStaff =
+      summary?.staffNames && summary.staffNames.length > 0
+        ? summary.staffNames
+        : selectedStaff !== 'all'
+        ? [selectedStaff]
+        : [];
+    setQuickAddNoteGroupModal({
+      noteKey,
+      noteLabel: isEmptyGroup ? '' : summary?.label || '',
+      isEmptyGroup,
+      staffNames: fallbackStaff,
+      viaUids,
+      themeBadgeClass: noteTheme?.badgeBg,
     });
   };
 
@@ -2371,6 +2423,22 @@ export const FanpageSheetTable: React.FC<FanpageSheetTableProps> = ({
 
             <div className="flex items-center gap-1.5 shrink-0">
               {isAdmin &&
+                onAddPagesToNoteGroup &&
+                selectedNoteGroupKey !== 'all' &&
+                noteGroupSummaryMap.has(selectedNoteGroupKey) && (
+                  <button
+                    type="button"
+                    id="btn-quick-add-selected-note-group"
+                    onClick={() => openQuickAddNoteGroupModal(selectedNoteGroupKey)}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white border border-emerald-700 text-[10.5px] font-extrabold cursor-pointer shrink-0 shadow-2xs transition-colors"
+                    title="Thêm nhanh Via và nhiều Page trực tiếp vào nhóm ghi chú đang chọn"
+                  >
+                    <Plus className="w-3 h-3" />
+                    <span>+ Via / Page</span>
+                  </button>
+                )}
+
+              {isAdmin &&
                 onTransferNoteGroupToStaff &&
                 selectedNoteGroupKey !== 'all' &&
                 selectedNoteGroupKey !== EMPTY_NOTE_GROUP_KEY &&
@@ -2798,6 +2866,22 @@ export const FanpageSheetTable: React.FC<FanpageSheetTableProps> = ({
                                         );
                                       })}
                                     </div>
+                                  )}
+                                  {isAdmin && onAddPagesToNoteGroup && (
+                                    <button
+                                      type="button"
+                                      data-quick-add-note-group={currentNoteKey}
+                                      onClick={() => openQuickAddNoteGroupModal(currentNoteKey)}
+                                      className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white border border-emerald-700 text-[10.5px] font-extrabold transition-colors cursor-pointer shrink-0 shadow-2xs"
+                                      title={
+                                        isEmptyGroup
+                                          ? 'Thêm nhanh Via và nhiều Page tại đây'
+                                          : `Thêm nhanh Via và nhiều Page vào nhóm "${noteGroupSummary?.label || currentNoteKey}"`
+                                      }
+                                    >
+                                      <Plus className="w-3 h-3" />
+                                      <span>Via / Page</span>
+                                    </button>
                                   )}
                                   {isAdmin && !isEmptyGroup && onTransferNoteGroupToStaff && (
                                     <button
@@ -4686,6 +4770,30 @@ export const FanpageSheetTable: React.FC<FanpageSheetTableProps> = ({
           </div>
         );
       })()}
+
+      {/* Modal thêm nhanh Via & nhiều Page trực tiếp trong nhóm ghi chú */}
+      {quickAddNoteGroupModal && onAddPagesToNoteGroup && (
+        <QuickAddNoteGroupModal
+          isOpen={Boolean(quickAddNoteGroupModal)}
+          onClose={() => setQuickAddNoteGroupModal(null)}
+          noteGroupSource={noteGroupSource}
+          groupNoteLabel={quickAddNoteGroupModal.noteLabel}
+          isEmptyGroup={quickAddNoteGroupModal.isEmptyGroup}
+          groupStaffNames={quickAddNoteGroupModal.staffNames}
+          groupViaUids={quickAddNoteGroupModal.viaUids}
+          themeBadgeClass={quickAddNoteGroupModal.themeBadgeClass}
+          availableStaffNames={availableStaffNames}
+          allRecords={allRecords || records}
+          onSubmit={async (newRecords, options) => {
+            await onAddPagesToNoteGroup(newRecords, options);
+            const labelText = options.groupNoteLabel
+              ? ` vào nhóm "${options.groupNoteLabel}"`
+              : '';
+            setCopyToast(`✅ Đã thêm ${newRecords.length} Page${labelText} và đồng bộ Via!`);
+            setTimeout(() => setCopyToast(null), 3500);
+          }}
+        />
+      )}
     </div>
   );
 };
