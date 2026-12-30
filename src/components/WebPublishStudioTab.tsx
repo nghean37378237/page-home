@@ -79,13 +79,21 @@ interface RelatedYouTubeVideo {
 }
 
 interface CustomTargetConfig {
-  targetMode: 'default_wp' | 'custom_wp' | 'webhook';
+  targetMode: 'default_wp' | 'yieldstudio_api' | 'custom_wp' | 'webhook';
+  yieldStudioDomainId?: number;
   customWpUrl: string;
   customWpLoginUrl?: string;
   customWpUser: string;
   customWpAppPassword: string;
   webhookUrl: string;
   webhookSecret: string;
+}
+
+interface YieldStudioDomainOption {
+  id: number;
+  domain: string;
+  status: string;
+  label: string;
 }
 
 interface WebPublishStudioTabProps {
@@ -326,6 +334,12 @@ export const WebPublishStudioTab: React.FC<WebPublishStudioTabProps> = ({
     message: string;
   } | null>(null);
   const [showSiteAuthBox, setShowSiteAuthBox] = useState(false);
+  const [yieldStudioApiConfigured, setYieldStudioApiConfigured] = useState<boolean | null>(null);
+  const [yieldStudioDomains, setYieldStudioDomains] = useState<YieldStudioDomainOption[]>([]);
+  const [yieldStudioTokenMeta, setYieldStudioTokenMeta] = useState<{
+    tokenName?: string;
+    scope?: string;
+  } | null>(null);
   const [showManualCatalogBox, setShowManualCatalogBox] = useState(false);
   const [manualCatalogText, setManualCatalogText] = useState('');
   const [referenceFacePreview, setReferenceFacePreview] = useState<{
@@ -1246,6 +1260,7 @@ export const WebPublishStudioTab: React.FC<WebPublishStudioTabProps> = ({
 
   const handleTestConnection = async (overrideConfig?: CustomTargetConfig) => {
     const activeCfg = overrideConfig || targetConfig;
+    const isYieldStudioApi = activeCfg.targetMode === 'yieldstudio_api';
     const isCustomWp =
       activeCfg.targetMode === 'custom_wp' && Boolean(activeCfg.customWpUrl?.trim());
     const customOriginKey = getNormalizedSiteOrigin(activeCfg.customWpUrl);
@@ -1255,7 +1270,18 @@ export const WebPublishStudioTab: React.FC<WebPublishStudioTabProps> = ({
     setConnectionNotice(null);
     setRemoteError(null);
     try {
-      const res = isCustomWp
+      const res = isYieldStudioApi
+        ? await fetch('/api/wp-publish', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              action: 'test_connection',
+              targetMode: 'yieldstudio_api',
+              yieldStudioDomainId: activeCfg.yieldStudioDomainId || undefined,
+              customWpUrl: activeCfg.customWpUrl?.trim() || 'https://yieldstudio.com',
+            }),
+          })
+        : isCustomWp
         ? await fetch('/api/wp-publish', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
@@ -1271,8 +1297,21 @@ export const WebPublishStudioTab: React.FC<WebPublishStudioTabProps> = ({
         : await fetch('/api/wp-publish');
 
       const data = await safeParseApiJson(res);
+      if (typeof data.yieldStudioApiConfigured === 'boolean') {
+        setYieldStudioApiConfigured(data.yieldStudioApiConfigured);
+      }
+      if (Array.isArray(data.domains)) {
+        setYieldStudioDomains(data.domains);
+      }
+      if (data.tokenMeta) {
+        setYieldStudioTokenMeta(data.tokenMeta);
+      }
       if (!res.ok || !data.ok) {
-        if (isCustomWp) {
+        if (isYieldStudioApi) {
+          setCategories([]);
+          setSelectedCategories([]);
+          setRemotePosts([]);
+        } else if (isCustomWp) {
           if (savedManual.length > 0) {
             setCategories(savedManual);
             setSelectedCategories([savedManual[0].id]);
@@ -1286,6 +1325,18 @@ export const WebPublishStudioTab: React.FC<WebPublishStudioTabProps> = ({
         throw new Error(data.error || 'Không thể kết nối hoặc đăng nhập vào website');
       }
       if (data.siteUrl) setSiteUrl(data.siteUrl);
+      if (
+        isYieldStudioApi &&
+        data.selectedDomainId &&
+        Number(data.selectedDomainId) !== Number(activeCfg.yieldStudioDomainId || 0)
+      ) {
+        const syncedCfg: CustomTargetConfig = {
+          ...activeCfg,
+          yieldStudioDomainId: Number(data.selectedDomainId),
+        };
+        setTargetConfig(syncedCfg);
+        localStorage.setItem(LOCAL_TARGET_CONFIG_KEY, JSON.stringify(syncedCfg));
+      }
       const effectiveCats =
         Array.isArray(data.categories) && data.categories.length > 0
           ? data.categories
@@ -1354,8 +1405,11 @@ export const WebPublishStudioTab: React.FC<WebPublishStudioTabProps> = ({
       setFeaturedImageBase64(base64);
       setFeaturedImageUrl(base64);
 
-      // Tải trực tiếp lên WordPress Media Library nếu đang ở chế độ default_wp
-      if (targetConfig.targetMode === 'default_wp') {
+      // Tải trực tiếp lên WordPress Media Library hoặc Yield Studio API v1
+      if (
+        targetConfig.targetMode === 'default_wp' ||
+        targetConfig.targetMode === 'yieldstudio_api'
+      ) {
         setUploadingMedia(true);
         try {
           const res = await fetch('/api/wp-publish', {
@@ -1363,14 +1417,15 @@ export const WebPublishStudioTab: React.FC<WebPublishStudioTabProps> = ({
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
               action: 'upload_media',
+              targetMode: targetConfig.targetMode,
               base64Data: base64,
               fileName: file.name,
               altText: featuredImageAlt || title || file.name,
             }),
           });
           const data = await safeParseApiJson(res);
-          if (res.ok && data.ok && data.id) {
-            setFeaturedMediaId(Number(data.id));
+          if (res.ok && data.ok && data.url) {
+            if (data.id) setFeaturedMediaId(Number(data.id));
             setFeaturedImageUrl(String(data.url || base64));
             setFeaturedImageBase64('');
           }
@@ -1398,6 +1453,8 @@ export const WebPublishStudioTab: React.FC<WebPublishStudioTabProps> = ({
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             action: 'upload_media',
+            targetMode:
+              targetConfig.targetMode === 'yieldstudio_api' ? 'yieldstudio_api' : 'default_wp',
             base64Data: base64,
             fileName: file.name,
             altText: title || file.name,
@@ -3757,6 +3814,7 @@ export const WebPublishStudioTab: React.FC<WebPublishStudioTabProps> = ({
           sourceUrl: detectedLinkForPub || undefined,
           extractedImages: extractedWebImages,
           targetMode: targetConfig.targetMode,
+          yieldStudioDomainId: targetConfig.yieldStudioDomainId || undefined,
           customWpUrl: targetConfig.customWpUrl,
           customWpLoginUrl: targetConfig.customWpLoginUrl,
           customWpUser: targetConfig.customWpUser,
@@ -3909,33 +3967,56 @@ export const WebPublishStudioTab: React.FC<WebPublishStudioTabProps> = ({
                     onClick={() => {
                       const next: CustomTargetConfig = {
                         ...targetConfig,
-                        targetMode: 'custom_wp',
-                        customWpUrl: targetConfig.customWpUrl?.trim() || 'https://yieldstudio.com',
-                        customWpLoginUrl:
-                          targetConfig.customWpLoginUrl?.trim() || 'https://yieldstudio.com/dash/login',
+                        targetMode: 'yieldstudio_api',
+                        customWpUrl: 'https://yieldstudio.com',
                       };
                       setTargetConfig(next);
                       localStorage.setItem(LOCAL_TARGET_CONFIG_KEY, JSON.stringify(next));
-                      setSiteUrl(next.customWpUrl);
+                      setSiteUrl('https://yieldstudio.com');
                       setShowSiteAuthBox(true);
                       void handleTestConnection(next);
                     }}
                     className={`px-2.5 py-1 rounded-lg text-xs font-black cursor-pointer transition-all ${
-                      targetConfig.targetMode === 'custom_wp'
+                      targetConfig.targetMode === 'yieldstudio_api'
                         ? 'bg-violet-600 text-white shadow-2xs'
                         : 'bg-slate-100 text-slate-700 hover:bg-slate-200 border border-slate-300'
                     }`}
                   >
-                    🟣 yieldstudio.com / Web khác
+                    🟣 yieldstudio.com (API v1)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const next: CustomTargetConfig = {
+                        ...targetConfig,
+                        targetMode: 'custom_wp',
+                      };
+                      setTargetConfig(next);
+                      localStorage.setItem(LOCAL_TARGET_CONFIG_KEY, JSON.stringify(next));
+                      if (next.customWpUrl) setSiteUrl(next.customWpUrl);
+                      setShowSiteAuthBox(true);
+                    }}
+                    className={`px-2.5 py-1 rounded-lg text-xs font-black cursor-pointer transition-all ${
+                      targetConfig.targetMode === 'custom_wp'
+                        ? 'bg-blue-600 text-white shadow-2xs'
+                        : 'bg-slate-100 text-slate-700 hover:bg-slate-200 border border-slate-300'
+                    }`}
+                  >
+                    ⚙️ Web khác
                   </button>
 
-                  {targetConfig.targetMode === 'custom_wp' && (
+                  {(targetConfig.targetMode === 'custom_wp' ||
+                    targetConfig.targetMode === 'yieldstudio_api') && (
                     <button
                       type="button"
                       onClick={() => setShowSiteAuthBox((prev) => !prev)}
                       className="px-2.5 py-1 rounded-lg bg-violet-100 hover:bg-violet-200 text-violet-900 border border-violet-300 text-xs font-black cursor-pointer"
                     >
-                      {showSiteAuthBox ? '▲ Ẩn cấu hình Login' : '🔑 Nhập User / Pass'}
+                      {showSiteAuthBox
+                        ? '▲ Ẩn cấu hình'
+                        : targetConfig.targetMode === 'yieldstudio_api'
+                        ? '🔑 Cấu hình API v1'
+                        : '🔑 Nhập User / Pass'}
                     </button>
                   )}
 
@@ -3944,13 +4025,122 @@ export const WebPublishStudioTab: React.FC<WebPublishStudioTabProps> = ({
                     disabled={loadingRemote}
                     onClick={() => void handleTestConnection(targetConfig)}
                     className="px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-black disabled:opacity-50 text-white text-xs font-black cursor-pointer shadow-2xs flex items-center gap-1 shrink-0"
-                    title="Kiểm tra kết nối và xác thực đăng nhập tới website đích"
+                    title="Kiểm tra kết nối và xác thực tới website đích"
                   >
                     <RefreshCw className={`w-3 h-3 ${loadingRemote ? 'animate-spin' : ''}`} />
                     <span>{loadingRemote ? 'Đang kiểm tra...' : '🔌 Kiểm tra kết nối'}</span>
                   </button>
                 </div>
               </div>
+
+              {targetConfig.targetMode === 'yieldstudio_api' && showSiteAuthBox && (
+                <div className="mt-2.5 p-3.5 bg-violet-50/90 border border-violet-300 rounded-xl space-y-2.5 max-w-3xl">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-xs font-black text-violet-950">
+                        ⚡ Yield Studio REST API v1 (https://yieldstudio.com/api/v1/)
+                      </span>
+                      <span
+                        className={`text-[11px] font-black px-2 py-0.5 rounded-md border ${
+                          yieldStudioApiConfigured
+                            ? 'bg-emerald-50 text-emerald-800 border-emerald-300'
+                            : 'bg-amber-50 text-amber-900 border-amber-300'
+                        }`}
+                      >
+                        {yieldStudioApiConfigured
+                          ? '● Đã cấu hình trên máy chủ'
+                          : '● Chưa cấu hình YIELDSTUDIO_API_TOKEN'}
+                      </span>
+                    </div>
+                    <a
+                      href="https://yieldstudio.com/dash/api"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 text-[11px] font-bold text-violet-700 hover:underline"
+                    >
+                      <ExternalLink className="w-3 h-3" />
+                      <span>Mở trang tạo API Token</span>
+                    </a>
+                  </div>
+
+                  <p className="text-[11px] text-violet-900 leading-relaxed">
+                    Kết nối trực tiếp qua <strong>REST API v1 chính thức</strong> giúp đồng bộ domain,
+                    chuyên mục, tác giả, tải ảnh và đăng bài mà <strong>không bị chặn Cloudflare Turnstile/CAPTCHA</strong> như đăng nhập `/dash/login`.
+                  </p>
+
+                  {yieldStudioTokenMeta && (yieldStudioTokenMeta.tokenName || yieldStudioTokenMeta.scope) && (
+                    <div className="text-[11px] font-semibold text-emerald-900 bg-emerald-50 border border-emerald-200 rounded-lg px-2.5 py-1.5">
+                      Token đang hoạt động:{' '}
+                      <strong>{yieldStudioTokenMeta.tokenName || 'Yield Studio API'}</strong>
+                      {yieldStudioTokenMeta.scope ? ` · Quyền: ${yieldStudioTokenMeta.scope}` : ''}
+                    </div>
+                  )}
+
+                  {yieldStudioDomains.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-2">
+                      <label className="text-[11px] font-bold text-slate-700">
+                        Domain đăng bài:
+                      </label>
+                      <select
+                        value={targetConfig.yieldStudioDomainId || yieldStudioDomains[0].id}
+                        onChange={(e) => {
+                          const domainId = Number(e.target.value);
+                          const chosen = yieldStudioDomains.find((d) => d.id === domainId);
+                          const next: CustomTargetConfig = {
+                            ...targetConfig,
+                            yieldStudioDomainId: domainId,
+                            customWpUrl: chosen ? `https://${chosen.domain}` : 'https://yieldstudio.com',
+                          };
+                          setTargetConfig(next);
+                          localStorage.setItem(LOCAL_TARGET_CONFIG_KEY, JSON.stringify(next));
+                          void handleTestConnection(next);
+                        }}
+                        className="px-2.5 py-1.5 bg-white border border-violet-300 rounded-lg text-xs font-bold text-slate-900"
+                      >
+                        {yieldStudioDomains.map((d) => (
+                          <option key={d.id} value={d.id}>
+                            {d.label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
+
+                  {!yieldStudioApiConfigured && (
+                    <ol className="text-[11px] text-slate-800 bg-white border border-violet-200 rounded-lg p-2.5 space-y-1 list-decimal list-inside">
+                      <li>
+                        Vào{' '}
+                        <a
+                          href="https://yieldstudio.com/dash/api"
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="font-bold text-violet-700 underline"
+                        >
+                          yieldstudio.com/dash/api
+                        </a>{' '}
+                        → bấm <strong>+ Create API token</strong> (chọn quyền <strong>content_publishing</strong>).
+                      </li>
+                      <li>Sao chép mã token bắt đầu bằng <strong>ys_...</strong> vừa tạo.</li>
+                      <li>
+                        Lưu vào biến môi trường máy chủ <strong>YIELDSTUDIO_API_TOKEN</strong> trong{' '}
+                        <strong>AI Studio (Settings → Secrets)</strong> hoặc{' '}
+                        <strong>Vercel (Environment Variables)</strong> rồi tải lại/Redeploy.
+                      </li>
+                    </ol>
+                  )}
+
+                  <div className="flex flex-wrap items-center justify-end gap-2 pt-0.5">
+                    <button
+                      type="button"
+                      disabled={loadingRemote}
+                      onClick={() => void handleTestConnection(targetConfig)}
+                      className="px-3.5 py-1.5 rounded-lg bg-violet-600 hover:bg-violet-700 disabled:opacity-50 text-white text-xs font-black cursor-pointer shrink-0"
+                    >
+                      🔌 Kiểm tra kết nối API v1
+                    </button>
+                  </div>
+                </div>
+              )}
 
               {targetConfig.targetMode === 'custom_wp' && showSiteAuthBox && (
                 <div className="mt-2.5 p-3.5 bg-violet-50/90 border border-violet-300 rounded-xl space-y-2.5 max-w-3xl">
@@ -6421,7 +6611,12 @@ export const WebPublishStudioTab: React.FC<WebPublishStudioTabProps> = ({
                       Đẩy Bài Lên Website
                     </h2>
                     <p className="text-[11px] text-slate-500">
-                      Đích: {targetConfig.targetMode === 'default_wp' ? siteUrl : targetConfig.targetMode}
+                      Đích:{' '}
+                      {targetConfig.targetMode === 'default_wp'
+                        ? siteUrl
+                        : targetConfig.targetMode === 'yieldstudio_api'
+                        ? `${siteUrl} (API v1)`
+                        : targetConfig.targetMode}
                     </p>
                   </div>
                 </div>
@@ -6948,15 +7143,15 @@ export const WebPublishStudioTab: React.FC<WebPublishStudioTabProps> = ({
             </p>
           </div>
 
-          {/* NÚT KẾT NỐI NHANH YIELDSTUDIO */}
+          {/* NÚT KẾT NỐI NHANH YIELDSTUDIO API V1 */}
           <div className="p-4 bg-violet-50 border border-violet-300 rounded-xl flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
             <div>
               <h3 className="text-xs font-black text-violet-950 flex items-center gap-1.5">
                 <Globe className="w-4 h-4 text-violet-600" />
-                <span>⚡ Kết Nối Nhanh YieldStudio (https://yieldstudio.com)</span>
+                <span>⚡ Kết Nối Yield Studio REST API v1 (https://yieldstudio.com/api/v1/)</span>
               </h3>
               <p className="text-[11px] text-violet-800 mt-0.5">
-                Bấm nút này để tự động thiết lập URL đích thành <strong>https://yieldstudio.com</strong> và kết nối đẩy bài viết trực tiếp.
+                Dùng Bearer token chính thức qua biến môi trường <strong>YIELDSTUDIO_API_TOKEN</strong> để đồng bộ domain/chuyên mục/bài viết và đăng bài trực tiếp mà không gặp CAPTCHA Turnstile.
               </p>
             </div>
             <button
@@ -6964,9 +7159,8 @@ export const WebPublishStudioTab: React.FC<WebPublishStudioTabProps> = ({
               onClick={() => {
                 const next: CustomTargetConfig = {
                   ...targetConfig,
-                  targetMode: 'custom_wp',
+                  targetMode: 'yieldstudio_api',
                   customWpUrl: 'https://yieldstudio.com',
-                  customWpLoginUrl: 'https://yieldstudio.com/dash/login',
                 };
                 setTargetConfig(next);
                 localStorage.setItem(LOCAL_TARGET_CONFIG_KEY, JSON.stringify(next));
@@ -6976,7 +7170,7 @@ export const WebPublishStudioTab: React.FC<WebPublishStudioTabProps> = ({
               }}
               className="px-3.5 py-2 rounded-xl bg-violet-600 hover:bg-violet-700 text-white text-xs font-black cursor-pointer shadow-2xs shrink-0"
             >
-              🔗 Chọn YieldStudio
+              🔗 Dùng API v1
             </button>
           </div>
 

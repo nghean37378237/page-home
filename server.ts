@@ -19,6 +19,10 @@ import {
   findExistingDuplicatePostOnWp,
   inspectAndUpdateOldCeleb24hPost,
 } from './src/server/wpPublishService';
+import {
+  fetchYieldStudioInitData,
+  uploadMediaToYieldStudio,
+} from './src/server/yieldStudioService';
 import { extractImagesFromWebUrl } from './src/server/webImageExtractor';
 import { fetchMgidPublisherDashboard } from './src/server/mgidService';
 import {
@@ -290,6 +294,14 @@ async function startServer() {
 
       if (action === 'test_connection') {
         const targetMode = String(body.targetMode || 'default_wp');
+        if (targetMode === 'yieldstudio_api') {
+          const ysData = await fetchYieldStudioInitData({
+            domainId: body.yieldStudioDomainId ? Number(body.yieldStudioDomainId) : null,
+            domainHost: body.customWpUrl ? String(body.customWpUrl).trim() : null,
+          });
+          res.status(ysData.ok ? 200 : 400).json(ysData);
+          return;
+        }
         if (targetMode === 'custom_wp' && String(body.customWpUrl || '').trim()) {
           const data = await fetchWpPublishInitData({
             siteUrl: String(body.customWpUrl || '').trim(),
@@ -307,6 +319,15 @@ async function startServer() {
       }
 
       if (action === 'upload_media') {
+        if (String(body.targetMode || '') === 'yieldstudio_api') {
+          const uploaded = await uploadMediaToYieldStudio({
+            base64Data: body.base64Data,
+            imageUrl: body.imageUrl,
+            fileName: body.fileName,
+          });
+          res.json({ ok: true, ...uploaded });
+          return;
+        }
         const uploaded = await uploadMediaToWordPress({
           base64Data: body.base64Data,
           imageUrl: body.imageUrl,
@@ -646,6 +667,7 @@ async function startServer() {
         sourceUrl: body.sourceUrl ? String(body.sourceUrl) : undefined,
         extractedImages: Array.isArray(body.extractedImages) ? body.extractedImages : undefined,
         targetMode: body.targetMode || 'default_wp',
+        yieldStudioDomainId: body.yieldStudioDomainId ? Number(body.yieldStudioDomainId) : undefined,
         customWpUrl: body.customWpUrl,
         customWpLoginUrl: body.customWpLoginUrl,
         customWpUser: body.customWpUser,

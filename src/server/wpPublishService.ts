@@ -14,6 +14,12 @@ import {
   searchPinterestDirect,
   upgradePinterestImageUrl,
 } from './pinterestImageSearch';
+import {
+  isYieldStudioApiConfigured,
+  publishArticleToYieldStudio,
+  fetchYieldStudioInitData,
+} from './yieldStudioService';
+import { isYieldStudioHost } from '../utils/yieldStudioHelper';
 
 const DEFAULT_WP_SITE = process.env.WP_STATS_SITE_URL || 'https://celeb24h.com';
 const DEFAULT_WP_USER = process.env.WP_STATS_USERNAME || 'adgoole';
@@ -834,11 +840,15 @@ export async function fetchWpPublishInitData(customAuth?: {
   sessionCookie?: string;
 }): Promise<{
   ok: boolean;
-  siteType?: 'wordpress' | 'custom_web';
+  siteType?: 'wordpress' | 'custom_web' | 'yieldstudio_api';
+  yieldStudioApiConfigured?: boolean;
   siteUrl: string;
   categories: WpCategoryItem[];
   posts: WpRemotePostItem[];
   authors: WpEmployeeAuthorMap[];
+  domains?: { id: number; domain: string; status: string; label: string }[];
+  selectedDomainId?: number | null;
+  tokenMeta?: { tokenName?: string; scope?: string; allDomainsAccess?: boolean; allowedDomainIds?: number[] } | null;
   notice?: string;
 }> {
   const activeSiteUrl = customAuth?.siteUrl
@@ -847,6 +857,16 @@ export async function fetchWpPublishInitData(customAuth?: {
   const username = customAuth?.username?.trim();
   const password = customAuth?.password?.trim();
   const isCustomSite = activeSiteUrl !== DEFAULT_WP_SITE.replace(/\/+$/, '');
+  const ysConfigured = isYieldStudioApiConfigured();
+
+  // Tự động ưu tiên Yield Studio REST API v1 nếu đã cấu hình token trên server (bỏ qua Turnstile/CAPTCHA)
+  if (isCustomSite && isYieldStudioHost(activeSiteUrl) && ysConfigured) {
+    const ysData = await fetchYieldStudioInitData({ domainHost: activeSiteUrl });
+    return {
+      ...ysData,
+      authors: WP_EMPLOYEE_AUTHOR_MAP,
+    };
+  }
 
   let restRoot = `${activeSiteUrl}/wp-json/`;
   let headers: Record<string, string> = {
@@ -983,6 +1003,7 @@ export async function fetchWpPublishInitData(customAuth?: {
 
   return {
     ok: true,
+    yieldStudioApiConfigured: ysConfigured,
     siteUrl: activeSiteUrl,
     categories,
     posts,
@@ -1157,8 +1178,9 @@ export interface PublishArticleInput {
   sourceUrl?: string;
   extractedImages?: { url: string; alt?: string; isFeatured?: boolean; isExternal?: boolean }[];
   skipDuplicateCheck?: boolean;
-  // Tùy chọn đích đẩy bài khác (Custom WordPress hoặc Webhook)
-  targetMode?: 'default_wp' | 'custom_wp' | 'webhook';
+  // Tùy chọn đích đẩy bài khác (Yield Studio API v1, Custom WordPress hoặc Webhook)
+  targetMode?: 'default_wp' | 'yieldstudio_api' | 'custom_wp' | 'webhook';
+  yieldStudioDomainId?: number;
   customWpUrl?: string;
   customWpLoginUrl?: string;
   customWpUser?: string;
@@ -1661,6 +1683,30 @@ export async function publishArticleToTarget(input: PublishArticleInput) {
         featuredImageUrl: input.featuredImageUrl || '',
       },
     };
+  }
+
+  // 1b. Chế độ Yield Studio REST API v1 (Bearer token từ biến môi trường YIELDSTUDIO_API_TOKEN)
+  if (
+    targetMode === 'yieldstudio_api' ||
+    (targetMode === 'custom_wp' &&
+      isYieldStudioHost(input.customWpUrl) &&
+      isYieldStudioApiConfigured())
+  ) {
+    return publishArticleToYieldStudio({
+      postId: input.postId,
+      domainId: input.yieldStudioDomainId,
+      domainHost: input.customWpUrl,
+      title: input.title,
+      content: input.content,
+      excerpt: input.excerpt,
+      slug: input.slug,
+      status: input.status,
+      categories: input.categories,
+      tags: input.tags,
+      employeeCode: input.employeeCode,
+      featuredImageBase64: input.featuredImageBase64,
+      featuredImageUrl: input.featuredImageUrl,
+    });
   }
 
   // 2. Chế độ Custom WordPress / Website Đích Khác

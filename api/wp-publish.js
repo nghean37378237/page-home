@@ -3979,6 +3979,303 @@ async function getWpRestSession(
   return customSession;
 }
 
+const YIELD_STUDIO_SITE_URL = 'https://yieldstudio.com';
+const YIELD_STUDIO_API_ORIGIN = 'https://yieldstudio.com';
+const YIELD_STUDIO_API_BASE = 'https://yieldstudio.com/api/v1';
+
+function isYieldStudioHost(rawUrl) {
+  const clean = String(rawUrl || '').trim();
+  if (!clean) return false;
+  try {
+    const withProto = /^https?:\/\//i.test(clean) ? clean : `https://${clean}`;
+    const host = new URL(withProto).hostname.toLowerCase();
+    return host === 'yieldstudio.com' || host.endsWith('.yieldstudio.com');
+  } catch {
+    return false;
+  }
+}
+
+function getConfiguredYieldStudioToken() {
+  const raw = String(process.env.YIELDSTUDIO_API_TOKEN || '').trim();
+  if (!raw || raw.length < 16) return '';
+  if (/^(__|REPLACE_|YOUR_|INSERT_|TODO|CHANGE_ME)/i.test(raw)) return '';
+  return raw;
+}
+
+function buildYieldStudioApiUrl(path, query) {
+  const normalizedPath = path.startsWith('/') ? path : `/${path}`;
+  if (normalizedPath.includes('..') || normalizedPath.includes('\\') || normalizedPath.includes('@')) {
+    throw new Error('Đường dẫn Yield Studio API không hợp lệ.');
+  }
+  const full = new URL(`${YIELD_STUDIO_API_BASE}${normalizedPath}`);
+  if (full.origin !== YIELD_STUDIO_API_ORIGIN || !full.pathname.startsWith('/api/v1')) {
+    throw new Error('Yield Studio API URL bị chặn vì không đúng domain https://yieldstudio.com/api/v1.');
+  }
+  if (query) {
+    for (const [k, v] of Object.entries(query)) {
+      if (v === undefined || v === null || v === '') continue;
+      full.searchParams.set(k, String(v));
+    }
+  }
+  return full.toString();
+}
+
+function normalizeYieldStudioError(status, payload) {
+  const code = String((payload && payload.error && payload.error.code) || (payload && payload.code) || '').toUpperCase();
+  const rawMessage = String(
+    (payload && payload.error && payload.error.message) ||
+      (payload && payload.message) ||
+      (typeof payload === 'string' ? payload : '')
+  )
+    .replace(/ys_[a-f0-9]+/gi, 'ys_***')
+    .trim()
+    .slice(0, 260);
+  if (status === 401 || code === 'UNAUTHORIZED') {
+    return 'Token Yield Studio API không hợp lệ hoặc đã bị thu hồi (401). Hãy kiểm tra lại biến môi trường YIELDSTUDIO_API_TOKEN.';
+  }
+  if (status === 403 || code === 'INSUFFICIENT_SCOPE') {
+    return `Token Yield Studio không đủ quyền thực hiện thao tác này (403${rawMessage ? `: ${rawMessage}` : ''}). Hãy tạo token có quyền "content_publishing" hoặc "full_access" tại yieldstudio.com/dash/api.`;
+  }
+  if (status === 429 || code === 'RATE_LIMIT_EXCEEDED') {
+    const retryAfter = Number((payload && payload.error && payload.error.details && payload.error.details.retry_after) || 0);
+    return `Đã vượt giới hạn tốc độ ghi bài của Yield Studio (429). Vui lòng thử lại sau ${retryAfter > 0 ? `${retryAfter} giây` : 'vài giây'}.`;
+  }
+  if (status === 404) {
+    return `Không tìm thấy dữ liệu trên Yield Studio API (404)${rawMessage ? `: ${rawMessage}` : ''}.`;
+  }
+  return `Yield Studio API trả về lỗi (${status})${rawMessage ? `: ${rawMessage}` : '.'}`;
+}
+
+async function ysFetchJson(path, options) {
+  const url = buildYieldStudioApiUrl(path, options.query);
+  const headers = {
+    Authorization: `Bearer ${options.token}`,
+    Accept: 'application/json',
+    ...(options.jsonBody ? { 'Content-Type': 'application/json' } : {}),
+  };
+  const res = await fetchWithTimeout(
+    url,
+    {
+      method: options.method || 'GET',
+      headers,
+      body: options.jsonBody ? JSON.stringify(options.jsonBody) : undefined,
+    },
+    options.timeoutMs || 12000
+  );
+  const text = await res.text();
+  let payload = null;
+  try {
+    payload = text ? JSON.parse(text) : null;
+  } catch {
+    payload = text;
+  }
+  if (!res.ok || (payload && payload.success === false)) {
+    throw new Error(normalizeYieldStudioError(res.status, payload));
+  }
+  return payload;
+}
+
+function extractYsList(payload) {
+  if (Array.isArray(payload)) return payload;
+  if (payload && Array.isArray(payload.data)) return payload.data;
+  if (payload && payload.data && Array.isArray(payload.data.items)) return payload.data.items;
+  if (payload && Array.isArray(payload.items)) return payload.items;
+  return [];
+}
+
+function resolveYsDomain(domains, preferredDomainId, preferredHost) {
+  if (!domains.length) return null;
+  const prefId = Number(preferredDomainId || 0);
+  if (prefId > 0) {
+    const byId = domains.find((d) => d.id === prefId);
+    if (byId) return byId;
+  }
+  const rawHost = String(preferredHost || '')
+    .trim()
+    .toLowerCase()
+    .replace(/^https?:\/\//i, '')
+    .replace(/\/.*$/, '');
+  if (rawHost) {
+    const byHost = domains.find(
+      (d) => d.domain.toLowerCase() === rawHost || d.domain.toLowerCase().includes(rawHost)
+    );
+    if (byHost) return byHost;
+  }
+  return domains.find((d) => d.status === 'active') || domains[0];
+}
+
+async function fetchYieldStudioInitData(options) {
+  const token = getConfiguredYieldStudioToken();
+  if (!token) {
+    return {
+      ok: false,
+      siteType: 'yieldstudio_api',
+      yieldStudioApiConfigured: false,
+      siteUrl: YIELD_STUDIO_SITE_URL,
+      categories: [],
+      posts: [],
+      domains: [],
+      selectedDomainId: null,
+      yieldStudioAuthors: [],
+      tokenMeta: null,
+      authors: WP_EMPLOYEE_AUTHOR_MAP,
+      error:
+        'Chưa cấu hình biến môi trường YIELDSTUDIO_API_TOKEN trên máy chủ. Hãy vào yieldstudio.com/dash/api tạo token quyền "content_publishing" rồi thêm vào Vercel Environment Variables (hoặc AI Studio Settings > Secrets).',
+    };
+  }
+  const [statusPayload, domainsPayload] = await Promise.all([
+    ysFetchJson('/', { token, timeoutMs: 10000 }),
+    ysFetchJson('/domains', { token, query: { per_page: 100 }, timeoutMs: 10000 }),
+  ]);
+  const sd = (statusPayload && statusPayload.data) || {};
+  const tokenMeta = {
+    tokenName: sd.token_name ? String(sd.token_name) : undefined,
+    scope: sd.scope ? String(sd.scope) : undefined,
+    allDomainsAccess: typeof sd.all_domains_access === 'boolean' ? sd.all_domains_access : undefined,
+    allowedDomainIds: Array.isArray(sd.allowed_domain_ids) ? sd.allowed_domain_ids.map(Number) : undefined,
+  };
+  const domains = extractYsList(domainsPayload)
+    .map((d) => {
+      const id = Number((d && d.id) || 0);
+      const cleanHost = String((d && (d.domain || d.hostname || d.host || d.name)) || '')
+        .trim()
+        .replace(/^https?:\/\//i, '')
+        .replace(/\/+$/, '');
+      const status = String((d && d.status) || 'active').trim().toLowerCase();
+      if (!id || !cleanHost) return null;
+      return { id, domain: cleanHost, status, label: `${cleanHost}${status !== 'active' ? ` (${status})` : ''}` };
+    })
+    .filter(Boolean);
+  const selectedDomain = resolveYsDomain(
+    domains,
+    (options && options.domainId) || process.env.YIELDSTUDIO_DOMAIN_ID || null,
+    (options && options.domainHost) || process.env.YIELDSTUDIO_DOMAIN || null
+  );
+  if (!selectedDomain) {
+    return {
+      ok: true,
+      siteType: 'yieldstudio_api',
+      yieldStudioApiConfigured: true,
+      siteUrl: YIELD_STUDIO_SITE_URL,
+      categories: [],
+      posts: [],
+      domains: [],
+      selectedDomainId: null,
+      yieldStudioAuthors: [],
+      tokenMeta,
+      authors: WP_EMPLOYEE_AUTHOR_MAP,
+      notice:
+        'Kết nối Yield Studio REST API v1 thành công, nhưng token này chưa được cấp quyền truy cập domain nào. Vui lòng kiểm tra cấu hình domain của token tại yieldstudio.com/dash/api.',
+    };
+  }
+  const [catsPayload, authorsPayload, articlesPayload] = await Promise.all([
+    ysFetchJson('/categories', { token, query: { domain_id: selectedDomain.id }, timeoutMs: 10000 }).catch(() => ({ data: [] })),
+    ysFetchJson('/authors', { token, query: { domain_id: selectedDomain.id }, timeoutMs: 10000 }).catch(() => ({ data: [] })),
+    ysFetchJson('/articles', { token, query: { domain_id: selectedDomain.id, per_page: 25 }, timeoutMs: 10000 }).catch(() => ({ data: [] })),
+  ]);
+  const categories = extractYsList(catsPayload)
+    .map((c) => {
+      const id = Number((c && c.id) || 0);
+      const name = String((c && (c.name || c.title)) || '').trim();
+      if (!id || !name) return null;
+      return { id, name, slug: String((c && c.slug) || '').trim(), count: Number((c && (c.articles_count ?? c.article_count ?? c.count)) || 0) };
+    })
+    .filter(Boolean);
+  const yieldStudioAuthors = extractYsList(authorsPayload)
+    .map((a) => {
+      const id = Number((a && a.id) || 0);
+      const name = String((a && a.name) || '').trim();
+      if (!id || !name) return null;
+      return { id, domainId: a.domain_id == null ? null : Number(a.domain_id), name, slug: a.slug ? String(a.slug) : undefined };
+    })
+    .filter(Boolean);
+  const catMap = new Map(categories.map((c) => [c.id, c.name]));
+  const authorMap = new Map(yieldStudioAuthors.map((a) => [a.id, a.name]));
+  const siteUrl = `https://${selectedDomain.domain}`;
+  const posts = extractYsList(articlesPayload)
+    .map((p) => {
+      const id = Number((p && p.id) || 0);
+      if (!id) return null;
+      const catId = p.category_id != null ? Number(p.category_id) : 0;
+      const catIds = catId > 0 ? [catId] : [];
+      const authorId = Number(p.author_id || 0);
+      const rawStatus = String(p.status || 'draft').toLowerCase();
+      return {
+        id,
+        title: String(p.title || '').trim(),
+        content: String(p.body || p.content || ''),
+        excerpt: String(p.meta_description || p.excerpt || '').trim(),
+        slug: String(p.slug || '').trim(),
+        status: rawStatus === 'published' || rawStatus === 'publish' ? 'publish' : 'draft',
+        date: String(p.published_at || p.created_at || ''),
+        modified: String(p.updated_at || p.published_at || p.created_at || ''),
+        link: String(p.url || p.short_url || `${siteUrl}/${id}-story`).trim(),
+        authorId,
+        authorName: authorMap.get(authorId) || String(p.author_name || (authorId ? `Author #${authorId}` : 'Yield Studio')),
+        employeeCode: '',
+        categories: catIds,
+        categoryNames: catIds.map((cid) => catMap.get(cid) || `#${cid}`),
+        featuredMediaId: 0,
+        featuredImageUrl: String(p.featured_image || p.featured_image_url || '').trim(),
+      };
+    })
+    .filter(Boolean);
+  return {
+    ok: true,
+    siteType: 'yieldstudio_api',
+    yieldStudioApiConfigured: true,
+    siteUrl,
+    categories,
+    posts,
+    domains,
+    selectedDomainId: selectedDomain.id,
+    yieldStudioAuthors,
+    tokenMeta,
+    authors: WP_EMPLOYEE_AUTHOR_MAP,
+    notice: `Kết nối Yield Studio API v1 thành công (${selectedDomain.domain})! Đã đồng bộ ${categories.length} chuyên mục, ${yieldStudioAuthors.length} tác giả và ${posts.length} bài viết — không còn bị chặn CAPTCHA.`,
+  };
+}
+
+async function uploadMediaToYieldStudio(params) {
+  const token = getConfiguredYieldStudioToken();
+  if (!token) {
+    throw new Error('Chưa cấu hình YIELDSTUDIO_API_TOKEN trên máy chủ để tải ảnh lên Yield Studio.');
+  }
+  if (params.base64Data) {
+    const match = String(params.base64Data).match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,([\s\S]+)$/);
+    const mimeType = match ? match[1] : 'image/jpeg';
+    const buffer = Buffer.from(match ? match[2] : String(params.base64Data), 'base64');
+    const ext = (mimeType.split('/')[1] || 'jpg').replace('jpeg', 'jpg');
+    const fileName = String(params.fileName || `story-${Date.now()}.${ext}`).replace(/[^a-zA-Z0-9._-]/g, '_');
+    const form = new FormData();
+    form.append('file', new Blob([new Uint8Array(buffer)], { type: mimeType }), fileName);
+    const res = await fetchWithTimeout(
+      buildYieldStudioApiUrl('/media/upload'),
+      { method: 'POST', headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' }, body: form },
+      20000
+    );
+    const payload = await res.json().catch(() => null);
+    if (!res.ok || (payload && payload.success === false)) {
+      throw new Error(normalizeYieldStudioError(res.status, payload));
+    }
+    const hostedUrl = String((payload && payload.data && payload.data.url) || '').trim();
+    if (!hostedUrl) throw new Error('Yield Studio API không trả về URL ảnh sau khi tải lên.');
+    return { id: 0, url: hostedUrl, ogUrl: (payload && payload.data && payload.data.og_url) || null };
+  }
+  if (params.imageUrl && /^https?:\/\//i.test(String(params.imageUrl).trim())) {
+    const payload = await ysFetchJson('/media/upload-by-url', {
+      method: 'POST',
+      token,
+      jsonBody: { url: String(params.imageUrl).trim() },
+      timeoutMs: 20000,
+    });
+    const hostedUrl = String((payload && payload.data && payload.data.url) || '').trim();
+    if (!hostedUrl) throw new Error('Yield Studio API không trả về URL ảnh sau khi re-host.');
+    return { id: 0, url: hostedUrl, ogUrl: (payload && payload.data && payload.data.og_url) || null };
+  }
+  throw new Error('Thiếu dữ liệu ảnh để tải lên Yield Studio.');
+}
+
 async function fetchWpPublishInitData(customAuth) {
   const activeSiteUrl =
     customAuth && customAuth.siteUrl
@@ -3987,6 +4284,11 @@ async function fetchWpPublishInitData(customAuth) {
   const username = customAuth && customAuth.username ? String(customAuth.username).trim() : '';
   const password = customAuth && customAuth.password ? String(customAuth.password).trim() : '';
   const isCustomSite = activeSiteUrl !== DEFAULT_WP_SITE.replace(/\/+$/, '');
+  const ysConfigured = Boolean(getConfiguredYieldStudioToken());
+
+  if (isCustomSite && isYieldStudioHost(activeSiteUrl) && ysConfigured) {
+    return fetchYieldStudioInitData({ domainHost: activeSiteUrl });
+  }
 
   let restRoot = `${activeSiteUrl}/wp-json/`;
   let headers = { 'User-Agent': SCRAPER_USER_AGENT };
@@ -4116,6 +4418,7 @@ async function fetchWpPublishInitData(customAuth) {
 
   return {
     ok: true,
+    yieldStudioApiConfigured: ysConfigured,
     siteUrl: activeSiteUrl,
     categories,
     posts,
@@ -4358,6 +4661,13 @@ export default async function handler(req, res) {
 
       if (action === 'test_connection') {
         const targetMode = String(body.targetMode || 'default_wp');
+        if (targetMode === 'yieldstudio_api') {
+          const ysData = await fetchYieldStudioInitData({
+            domainId: body.yieldStudioDomainId ? Number(body.yieldStudioDomainId) : null,
+            domainHost: body.customWpUrl ? String(body.customWpUrl).trim() : null,
+          });
+          return res.status(ysData.ok ? 200 : 400).json(ysData);
+        }
         if (targetMode === 'custom_wp' && String(body.customWpUrl || '').trim()) {
           const data = await fetchWpPublishInitData({
             siteUrl: String(body.customWpUrl || '').trim(),
@@ -4427,6 +4737,99 @@ export default async function handler(req, res) {
               authorId: 0,
               employeeCode: empCode,
               featuredImageUrl: body.featuredImageUrl || '',
+            },
+          });
+        }
+        if (
+          targetMode === 'yieldstudio_api' ||
+          (targetMode === 'custom_wp' &&
+            isYieldStudioHost(body.customWpUrl) &&
+            Boolean(getConfiguredYieldStudioToken()))
+        ) {
+          const token = getConfiguredYieldStudioToken();
+          if (!token) {
+            return res.status(400).json({
+              ok: false,
+              error:
+                'Chưa cấu hình biến môi trường YIELDSTUDIO_API_TOKEN trên máy chủ. Hãy tạo token quyền "content_publishing" tại yieldstudio.com/dash/api rồi thêm vào Vercel Environment Variables (hoặc AI Studio Settings > Secrets).',
+            });
+          }
+          let resolvedDomainId = Number(body.yieldStudioDomainId || process.env.YIELDSTUDIO_DOMAIN_ID || 0);
+          let resolvedDomainHost = String(body.customWpUrl || process.env.YIELDSTUDIO_DOMAIN || '').trim();
+          const isUpdate = Boolean(body.postId && Number(body.postId) > 0);
+          if (!isUpdate && !resolvedDomainId) {
+            const domainsPayload = await ysFetchJson('/domains', { token, query: { per_page: 100 }, timeoutMs: 10000 });
+            const domains = extractYsList(domainsPayload)
+              .map((d) => {
+                const id = Number((d && d.id) || 0);
+                const domain = String((d && (d.domain || d.hostname || d.host || d.name)) || '')
+                  .trim()
+                  .replace(/^https?:\/\//i, '')
+                  .replace(/\/+$/, '');
+                const status = String((d && d.status) || 'active').trim().toLowerCase();
+                return id && domain ? { id, domain, status } : null;
+              })
+              .filter(Boolean);
+            const chosen = resolveYsDomain(domains, null, resolvedDomainHost || null);
+            if (!chosen) {
+              return res.status(400).json({
+                ok: false,
+                error: 'Token Yield Studio API chưa có quyền truy cập domain nào để đăng bài.',
+              });
+            }
+            resolvedDomainId = chosen.id;
+            resolvedDomainHost = chosen.domain;
+          }
+          let hostedFeaturedUrl = String(body.featuredImageUrl || '').trim();
+          if (body.featuredImageBase64) {
+            const up = await uploadMediaToYieldStudio({
+              base64Data: body.featuredImageBase64,
+              fileName: `ys-featured-${Date.now()}.jpg`,
+            });
+            hostedFeaturedUrl = up.url;
+          }
+          const rawStatus = String(body.status || 'publish').toLowerCase();
+          const firstCat = Array.isArray(body.categories)
+            ? body.categories.map(Number).find((n) => Number.isFinite(n) && n > 0 && n < 9000)
+            : undefined;
+          const payload = {
+            title: String(body.title || '').trim(),
+            body: String(body.content || ''),
+            status: rawStatus === 'publish' || rawStatus === 'published' || rawStatus === 'future' ? 'published' : 'draft',
+            ...(!isUpdate ? { domain_id: resolvedDomainId } : {}),
+            ...(body.slug ? { slug: String(body.slug).trim() } : {}),
+            ...(firstCat ? { category_id: firstCat } : {}),
+            ...(body.excerpt ? { meta_description: String(body.excerpt).trim().slice(0, 320) } : {}),
+            ...(Array.isArray(body.tags) && body.tags.length > 0 ? { tags: body.tags.join(', ') } : {}),
+            ...(/^https?:\/\//i.test(hostedFeaturedUrl) ? { featured_image_url: hostedFeaturedUrl } : {}),
+          };
+          const apiRes = await ysFetchJson(isUpdate ? `/articles/${Number(body.postId)}` : '/articles', {
+            method: isUpdate ? 'PUT' : 'POST',
+            token,
+            jsonBody: payload,
+            timeoutMs: 20000,
+          });
+          const created = (apiRes && apiRes.data) || apiRes || {};
+          const fallbackOrigin = resolvedDomainHost
+            ? `https://${resolvedDomainHost.replace(/^https?:\/\//i, '').replace(/\/+$/, '')}`
+            : YIELD_STUDIO_SITE_URL;
+          const link = String(created.url || created.short_url || `${fallbackOrigin}/${created.id || ''}-story`).trim();
+          const empCode = String(body.employeeCode || '').trim().toUpperCase();
+          const trackingLink = empCode ? `${link}${link.includes('?') ? '&' : '?'}${empCode}` : link;
+          return res.status(200).json({
+            ok: true,
+            targetMode: 'yieldstudio_api',
+            post: {
+              id: Number(created.id || body.postId || 0),
+              title: String(created.title || body.title || ''),
+              link,
+              trackingLink,
+              status: String(created.status || body.status || 'published'),
+              slug: String(created.slug || body.slug || ''),
+              date: String(created.published_at || created.created_at || new Date().toISOString()),
+              authorId: Number(created.author_id || 0),
+              employeeCode: empCode,
+              featuredImageUrl: String(created.featured_image || hostedFeaturedUrl || ''),
             },
           });
         }
@@ -4594,6 +4997,15 @@ export default async function handler(req, res) {
             },
           });
         }
+      }
+
+      if (action === 'upload_media' && String(body.targetMode || '') === 'yieldstudio_api') {
+        const uploaded = await uploadMediaToYieldStudio({
+          base64Data: body.base64Data,
+          imageUrl: body.imageUrl,
+          fileName: body.fileName,
+        });
+        return res.status(200).json({ ok: true, ...uploaded });
       }
 
       const session = await getWpRestSession();
