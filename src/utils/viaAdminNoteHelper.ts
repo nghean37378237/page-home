@@ -240,9 +240,10 @@ export function summarizeViaNoteGroups(
     }))
     .sort((a, b) => {
       if (a.isEmpty !== b.isEmpty) return a.isEmpty ? 1 : -1;
+      const cmp = a.label.localeCompare(b.label, 'vi', { numeric: true, sensitivity: 'base' });
+      if (cmp !== 0) return cmp;
       if (b.viaCount !== a.viaCount) return b.viaCount - a.viaCount;
-      if (b.pageCount !== a.pageCount) return b.pageCount - a.pageCount;
-      return a.label.localeCompare(b.label, 'vi');
+      return b.pageCount - a.pageCount;
     });
 }
 

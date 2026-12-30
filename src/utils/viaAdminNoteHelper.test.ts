@@ -111,21 +111,26 @@ test('normalizeNoteGroupKey collapses whitespace/case, NFC-normalizes Vietnamese
   assert.equal(normalizeNoteGroupKey(undefined), EMPTY_NOTE_GROUP_KEY);
 });
 
-test('summarizeViaNoteGroups puts shared multi-Via notes first and empty notes last', () => {
+test('summarizeViaNoteGroups sorts notes in natural numeric order and keeps empty notes last', () => {
   const records = [
-    makePage({ id: 'p1', viaUid: '1001', staffName: 'MS.LY', viaAdminNote: '' }),
-    makePage({ id: 'p2', viaUid: '2001', staffName: 'MS.LY', viaAdminNote: 'Single Note' }),
-    makePage({ id: 'p3', viaUid: '3001', staffName: 'MS.LY', viaAdminNote: 'PAGE CB1' }),
-    makePage({ id: 'p4', viaUid: '3001', staffName: 'MS.LY', viaAdminNote: '' }),
-    makePage({ id: 'p5', viaUid: '4001', staffName: 'MS.HUYEN', viaAdminNote: 'page   cb1' }),
+    makePage({ id: 'p1', viaUid: '1001', staffName: 'MS.HUYEN', viaAdminNote: '' }),
+    makePage({ id: 'p2', viaUid: '2001', staffName: 'MS.HUYEN', viaAdminNote: 'PGAE CB10' }),
+    makePage({ id: 'p3', viaUid: '3001', staffName: 'MS.HUYEN', viaAdminNote: 'PGAE CB7' }),
+    makePage({ id: 'p4', viaUid: '3002', staffName: 'MS.HUYEN', viaAdminNote: 'PGAE CB7' }),
+    makePage({ id: 'p5', viaUid: '4001', staffName: 'MS.HUYEN', viaAdminNote: 'PGAE CB2' }),
+    makePage({ id: 'p6', viaUid: '5001', staffName: 'MS.LY', viaAdminNote: 'PGAE CB1' }),
+    makePage({ id: 'p7', viaUid: '5001', staffName: 'MS.LY', viaAdminNote: '' }),
+    makePage({ id: 'p8', viaUid: '6001', staffName: 'MS.HUYEN', viaAdminNote: 'pgae   cb1' }),
   ];
 
   const summaries = summarizeViaNoteGroups(records, 'admin');
   assert.deepEqual(
     summaries.map((s) => ({ key: s.key, viaCount: s.viaCount, pageCount: s.pageCount, isEmpty: s.isEmpty })),
     [
-      { key: 'page cb1', viaCount: 2, pageCount: 3, isEmpty: false },
-      { key: 'single note', viaCount: 1, pageCount: 1, isEmpty: false },
+      { key: 'pgae cb1', viaCount: 2, pageCount: 3, isEmpty: false },
+      { key: 'pgae cb2', viaCount: 1, pageCount: 1, isEmpty: false },
+      { key: 'pgae cb7', viaCount: 2, pageCount: 2, isEmpty: false },
+      { key: 'pgae cb10', viaCount: 1, pageCount: 1, isEmpty: false },
       { key: EMPTY_NOTE_GROUP_KEY, viaCount: 1, pageCount: 1, isEmpty: true },
     ]
   );

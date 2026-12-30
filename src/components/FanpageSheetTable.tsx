@@ -2301,7 +2301,7 @@ export const FanpageSheetTable: React.FC<FanpageSheetTableProps> = ({
                 </button>
               </div>
 
-              <div className="flex items-center gap-1 overflow-x-auto scrollbar-thin py-0.5 min-w-0 flex-1">
+              <div className="flex items-center flex-wrap gap-1 py-0.5 min-w-0 flex-1">
                 <button
                   type="button"
                   onClick={() => setSelectedNoteGroupKey('all')}
